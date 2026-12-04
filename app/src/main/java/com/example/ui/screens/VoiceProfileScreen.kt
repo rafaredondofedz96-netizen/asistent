@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -70,6 +68,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
 import coil.compose.AsyncImage
 import com.example.ai.AiViewModel
+import com.example.ai.PhotoRigData
+import com.example.ai.SpriteGenState
+import com.example.data.VoiceProfileEntity
+import com.example.ui.components.ChromaAvatarHud
+import java.io.File
 import com.example.ui.theme.CockpitAmber
 import com.example.ui.theme.CockpitBorder
 import com.example.ui.theme.CockpitCrimson
@@ -88,17 +91,19 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     val isRecordingSample by viewModel.isRecordingSample.collectAsState()
     val isAnalyzingPhotos by viewModel.isAnalyzingPhotos.collectAsState()
     val analyzedSpecs by viewModel.analyzedSpecs.collectAsState()
+    val spriteGenState by viewModel.spriteGenState.collectAsState()
+    val photoRigData by viewModel.photoRigData.collectAsState()
 
     var profileName by remember { mutableStateOf("") }
     var voiceDesc by remember { mutableStateOf("Voz humana natural y expresiva") }
     var pitch by remember { mutableStateOf(1.0f) }
     var speed by remember { mutableStateOf(1.02f) }
     var intonation by remember { mutableStateOf(1.15f) }
-    var expressiveness by remember { mutableStateOf(1.25f) }
+    var expressiveness by remember { mutableStateOf(1.3f) }
     var fluidity by remember { mutableStateOf(1.15f) }
     var avatarScale by remember { mutableStateOf(1.0f) }
     var chromaColor by remember { mutableStateOf("#00F0D4") }
-    var chromaMode by remember { mutableStateOf("SILHOUETTE") }
+    var chromaMode by remember { mutableStateOf("REAL_PHOTO_RIG") }
     var selectedVoiceName by remember { mutableStateOf("") }
     var selectedPhotoUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var voiceSamplePath by remember { mutableStateOf("") }
@@ -109,7 +114,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             selectedPhotoUris = uris.map { it.toString() }
-            viewModel.analyzePhotosForAvatar(selectedPhotoUris, voiceDesc)
+            viewModel.analyzePhotosDeeply(selectedPhotoUris, voiceDesc)
         }
     }
 
@@ -126,6 +131,35 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         }
     }
 
+    val generatedPath = photoRigData?.fullCutoutPath
+        ?: (spriteGenState as? SpriteGenState.Success)?.spritePath.orEmpty()
+    val rigJson = remember(photoRigData) { photoRigData?.toJson().orEmpty() }
+
+    val previewProfile = VoiceProfileEntity(
+        name = profileName.ifBlank { "Vista Previa" },
+        pitch = analyzedSpecs?.pitch ?: pitch,
+        speed = speed,
+        intonation = intonation,
+        generatedSpritePath = generatedPath,
+        rigMetadataJson = rigJson,
+        buildType = analyzedSpecs?.buildType ?: "AVERAGE",
+        hairStyle = analyzedSpecs?.hairStyle ?: "SHORT_SIDE",
+        facialHair = analyzedSpecs?.facialHair ?: "NONE",
+        glasses = analyzedSpecs?.glasses ?: "NONE",
+        hatAccessory = analyzedSpecs?.hatAccessory ?: "NONE",
+        outfitTop = analyzedSpecs?.outfitTop ?: "JACKET",
+        outfitBottom = analyzedSpecs?.outfitBottom ?: "JEANS",
+        shoulderRatio = analyzedSpecs?.shoulderRatio ?: 1.0f,
+        waistRatio = analyzedSpecs?.waistRatio ?: 0.85f,
+        hipRatio = analyzedSpecs?.hipRatio ?: 0.95f,
+        headScale = analyzedSpecs?.headScale ?: 1.0f,
+        chromaColorHex = chromaColor,
+        chromaMode = chromaMode,
+        expressiveness = analyzedSpecs?.expressiveness ?: expressiveness,
+        fluidity = analyzedSpecs?.fluidity ?: fluidity,
+        avatarScale = 0.92f
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -134,19 +168,18 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
             .padding(16.dp)
     ) {
         Text(
-            text = "ESTUDIO DE AVATAR HUMANO Y VOZ",
+            text = "ESTUDIO PROFUNDO DE AVATAR Y VOZ",
             color = CockpitCyan,
             style = MaterialTheme.typography.titleLarge
         )
         Text(
-            text = "Sube varias fotos de ejemplo y graba una muestra vocal. Gemini 4 generará el avatar de cuerpo entero estilo croma y calibrará la voz.",
+            text = "Sube una foto de cuerpo entero: la app aísla a esa misma persona real de la foto y anima su cabeza, boca al hablar, parpadeo y brazos gesticulando en croma.",
             color = TextSecondary,
             fontSize = 12.sp
         )
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Creator Card
         Card(
             colors = CardDefaults.cardColors(containerColor = CockpitSurface),
             shape = RoundedCornerShape(16.dp),
@@ -156,7 +189,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "1. Fotos de Referencia Humana (hasta 5)",
+                    text = "1. Fotos de Referencia (Cuerpo Entero / Retrato)",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
@@ -191,7 +224,9 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     }
 
                     Button(
-                        onClick = { viewModel.analyzePhotosForAvatar(selectedPhotoUris, voiceDesc) },
+                        onClick = {
+                            viewModel.analyzePhotosDeeply(selectedPhotoUris, voiceDesc)
+                        },
                         enabled = selectedPhotoUris.isNotEmpty() && !isAnalyzingPhotos,
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
                         shape = RoundedCornerShape(12.dp),
@@ -204,7 +239,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                         } else {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Analizar IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Animar Foto", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -218,7 +253,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                 contentDescription = "Foto referencia",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(60.dp)
+                                    .size(64.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .border(1.5.dp, CockpitCyan, RoundedCornerShape(12.dp))
                             )
@@ -226,21 +261,101 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     }
                 }
 
-                analyzedSpecs?.let { specs ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF10282A)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Live Full-Body Avatar Preview Box + Deep Gemini 4 Anatomy Readout
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0F18)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, CockpitCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        ChromaAvatarHud(
+                            profile = previewProfile,
+                            isSpeaking = true,
+                            isListening = false,
+                            isThinking = isAnalyzingPhotos,
+                            speechEnergy = 0.68f,
+                            micLevel = 0f,
+                            onTap = {},
+                            onLongPress = {},
+                            onSwipeProfile = {},
+                            onAdjustExpressiveness = {}
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Rasgos extraídos por Gemini 4 (${specs.hairStyle}):",
+                                text = "Avatar Cuerpo Completo",
                                 color = CockpitCyan,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp
+                                fontSize = 13.sp
                             )
-                            Text(text = specs.summary, color = Color.White, fontSize = 12.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            when (val sState = spriteGenState) {
+                                is SpriteGenState.Loading -> {
+                                    Text(
+                                        text = "Recortando fondo y articulando cabeza, boca y brazos de la persona real...",
+                                        color = CockpitAmber,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                is SpriteGenState.Success -> {
+                                    val rigInfo = if (photoRigData?.hasArmRig == true) {
+                                        "Misma persona real articulada (cuerpo, brazos, cabeza y boca móviles)."
+                                    } else if (photoRigData?.hasHeadRig == true) {
+                                        "Misma persona real articulada (cabeza, parpadeo y boca móviles)."
+                                    } else {
+                                        "Misma persona real recortada en croma transparente y animada."
+                                    }
+                                    Text(
+                                        text = rigInfo,
+                                        color = CockpitEmerald,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                is SpriteGenState.Error -> {
+                                    Text(
+                                        text = sState.message,
+                                        color = CockpitAmber,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                is SpriteGenState.Idle -> {
+                                    Text(
+                                        text = "Elige una foto de cuerpo entero para ver a esa persona animada aquí.",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+
+                            analyzedSpecs?.let { specs ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Complexión: ${specs.buildType} · Pelo: ${specs.hairStyle}",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Ropa: ${specs.outfitTop} + ${specs.outfitBottom} · Gafas: ${specs.glasses}",
+                                    color = TextSecondary,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    text = specs.summary,
+                                    color = CockpitCyan,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -369,8 +484,8 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                 Text("Estilo Visual Croma:", color = TextSecondary, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        "SILHOUETTE" to "Silueta Croma",
-                        "PHOTO_AURA" to "Foto + Croma",
+                        "REAL_PHOTO_RIG" to "Persona Real Croma",
+                        "SILHOUETTE" to "Silueta Real Croma",
                         "NEON_WIRE" to "Neón Wire"
                     ).forEach { (modeKey, label) ->
                         FilterChip(
@@ -482,10 +597,17 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                 .border(2.dp, accentColor, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            val firstPhoto = profile.photoUriList().firstOrNull()
-                            if (firstPhoto != null) {
+                            val cutoutModel: Any? = remember(profile.rigMetadataJson, profile.generatedSpritePath, profile.photoUris) {
+                                val rigPath = PhotoRigData.fromJson(profile.rigMetadataJson)?.fullCutoutPath
+                                when {
+                                    !rigPath.isNullOrBlank() && File(rigPath).exists() -> File(rigPath)
+                                    profile.generatedSpritePath.isNotBlank() && File(profile.generatedSpritePath).exists() -> File(profile.generatedSpritePath)
+                                    else -> profile.photoUriList().firstOrNull()
+                                }
+                            }
+                            if (cutoutModel != null) {
                                 AsyncImage(
-                                    model = firstPhoto,
+                                    model = cutoutModel,
                                     contentDescription = profile.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -504,7 +626,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                 }
                             }
                             Text(
-                                text = "${profile.chromaMode} · ${profile.photoUriList().size} foto(s) · Aprendizaje ${profile.learningScore.toInt()}%",
+                                text = "${profile.buildType} · ${profile.hairStyle} · ${profile.outfitTop}",
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )

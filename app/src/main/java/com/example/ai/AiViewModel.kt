@@ -66,9 +66,24 @@ sealed interface UiState {
     data class Error(val message: String) : UiState
 }
 
+sealed interface SpriteGenState {
+    data object Idle : SpriteGenState
+    data object Loading : SpriteGenState
+    data class Success(val spritePath: String) : SpriteGenState
+    data class Error(val message: String) : SpriteGenState
+}
+
 data class AvatarSpecsAnalysis(
-    val hairStyle: String = "SHORT",
+    val buildType: String = "AVERAGE",
+    val hairStyle: String = "SHORT_SIDE",
+    val facialHair: String = "NONE",
+    val glasses: String = "NONE",
+    val hatAccessory: String = "NONE",
+    val outfitTop: String = "JACKET",
+    val outfitBottom: String = "JEANS",
     val shoulderRatio: Float = 1.0f,
+    val waistRatio: Float = 0.85f,
+    val hipRatio: Float = 0.95f,
     val headScale: Float = 1.0f,
     val expressiveness: Float = 1.25f,
     val fluidity: Float = 1.15f,
@@ -147,6 +162,12 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val _analyzedSpecs = MutableStateFlow<AvatarSpecsAnalysis?>(null)
     val analyzedSpecs: StateFlow<AvatarSpecsAnalysis?> = _analyzedSpecs.asStateFlow()
 
+    private val _spriteGenState = MutableStateFlow<SpriteGenState>(SpriteGenState.Idle)
+    val spriteGenState: StateFlow<SpriteGenState> = _spriteGenState.asStateFlow()
+
+    private val _photoRigData = MutableStateFlow<PhotoRigData?>(null)
+    val photoRigData: StateFlow<PhotoRigData?> = _photoRigData.asStateFlow()
+
     private val _lastVoiceStatus = MutableStateFlow("Listo para escuchar en cabina")
     val lastVoiceStatus: StateFlow<String> = _lastVoiceStatus.asStateFlow()
 
@@ -195,23 +216,52 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val avatarSchema = Schema.obj(
         properties = mapOf(
-            "hairStyle" to Schema.enumeration(
-                values = listOf("SHORT", "LONG", "BOB", "CURLY", "BALD"),
-                description = "Estilo de cabello principal de la persona"
+            "buildType" to Schema.enumeration(
+                values = listOf("SLIM", "ATHLETIC", "CURVY", "BROAD", "AVERAGE"),
+                description = "Complexión corporal general observada de cuerpo completo"
             ),
-            "shoulderRatio" to Schema.double(description = "Proporción de hombros entre 0.85 y 1.30"),
-            "headScale" to Schema.double(description = "Proporción de cabeza entre 0.90 y 1.18"),
-            "recommendedExpressiveness" to Schema.double(description = "Nivel de expresividad recomendado entre 0.8 y 1.8"),
-            "recommendedFluidity" to Schema.double(description = "Fluidez de movimiento recomendada entre 0.8 y 1.7"),
+            "hairStyle" to Schema.enumeration(
+                values = listOf(
+                    "SHORT_SIDE", "SPIKY", "BUZZ", "LONG_STRAIGHT", "LONG_WAVY",
+                    "PONYTAIL", "BUN", "BOB", "AFRO_CURLY", "BALD"
+                ),
+                description = "Peinado exacto observado en la persona"
+            ),
+            "facialHair" to Schema.enumeration(
+                values = listOf("NONE", "STUBBLE", "BEARD", "GOATEE"),
+                description = "Vello facial si lo tiene"
+            ),
+            "glasses" to Schema.enumeration(
+                values = listOf("NONE", "RECTANGULAR", "ROUND", "AVIATOR"),
+                description = "Tipo de gafas si lleva"
+            ),
+            "hatAccessory" to Schema.enumeration(
+                values = listOf("NONE", "CAP", "BEANIE", "HEADPHONES"),
+                description = "Gorra, gorro o auriculares si lleva"
+            ),
+            "outfitTop" to Schema.enumeration(
+                values = listOf("TSHIRT", "JACKET", "HOODIE", "BLAZER", "DRESS_TOP"),
+                description = "Prenda superior exacta de la persona"
+            ),
+            "outfitBottom" to Schema.enumeration(
+                values = listOf("JEANS", "SHORTS", "SKIRT", "SUIT_PANTS", "DRESS"),
+                description = "Prenda inferior exacta de la persona"
+            ),
+            "shoulderRatio" to Schema.double(description = "Ancho de hombros relativo entre 0.85 y 1.30"),
+            "waistRatio" to Schema.double(description = "Ancho de cintura relativo entre 0.65 y 1.15"),
+            "hipRatio" to Schema.double(description = "Ancho de cadera relativo entre 0.80 y 1.25"),
+            "headScale" to Schema.double(description = "Tamaño de cabeza relativo entre 0.88 y 1.15"),
+            "recommendedExpressiveness" to Schema.double(description = "Nivel de expresividad recomendado entre 0.9 y 1.8"),
+            "recommendedFluidity" to Schema.double(description = "Fluidez de movimiento recomendada entre 0.9 y 1.7"),
             "recommendedPitch" to Schema.double(description = "Tono vocal aproximado entre 0.82 y 1.25"),
-            "characterSummary" to Schema.string(description = "Breve descripción en español del porte y estilo humano")
+            "characterSummary" to Schema.string(description = "Descripción detallada en español de su físico, peinado, ropa y actitud")
         )
     )
 
     private fun avatarConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = avatarSchema
-        maxOutputTokens = 2048
+        maxOutputTokens = 4096
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -393,55 +443,106 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun analyzePhotosForAvatar(photoUris: List<String>, voiceDescription: String) {
+    /**
+     * Extracts the exact real person from uploaded full-body/portrait photos using on-device ML Kit
+     * Selfie Segmentation + Pose Detection (torso, articulated head, moving lower jaw, blinking eyes,
+     * and pivoting left/right arms), then enriches voice & personality metadata with Gemini 4.
+     */
+    fun analyzePhotosDeeply(
+        photoUris: List<String>,
+        voiceDescription: String
+    ) {
         if (photoUris.isEmpty()) return
         viewModelScope.launch {
             _isAnalyzingPhotos.value = true
+            _spriteGenState.value = SpriteGenState.Loading
             try {
-                val bitmaps = withContext(Dispatchers.IO) {
-                    photoUris.take(3).mapNotNull { loadScaledBitmap(it) }
+                // 1. On-device real-person isolation & anatomical pose rigging (100% same person, offline-ready)
+                val rig = withContext(Dispatchers.Default) {
+                    PhotoPersonRigBuilder.buildRigFromPhotos(appContext, photoUris)
                 }
-                if (bitmaps.isEmpty()) {
+                if (rig == null || rig.fullCutoutPath.isBlank()) {
+                    _spriteGenState.value = SpriteGenState.Error("No se pudo aislar a la persona en la foto. Usa una foto nítida frontal.")
                     _isAnalyzingPhotos.value = false
                     return@launch
                 }
 
-                val promptContent = content {
-                    text(
-                        "Analiza estas fotos de referencia de una persona para crear un avatar humano animado de cuerpo entero " +
-                            "estilo silueta croma para la radio de un coche. Descripción de voz proporcionada: $voiceDescription. " +
-                            "Devuelve las proporciones corporales, estilo de cabello y parámetros expresivos."
-                    )
-                    bitmaps.forEach { bmp -> image(bmp) }
-                }
+                _photoRigData.value = rig
+                _spriteGenState.value = SpriteGenState.Success(rig.fullCutoutPath)
 
-                val jsonString = runWithFallback(primaryAvatarModel, fallbackAvatarModel) { model ->
-                    val buffer = StringBuilder()
-                    model.generateContentStream(promptContent).collect { chunk ->
-                        buffer.append(chunk.text.orEmpty())
+                // 2. Optional Gemini 4 voice/attitude profiling from the reference photos (non-blocking if offline)
+                if (isNetworkAvailable()) {
+                    val bitmaps = withContext(Dispatchers.IO) {
+                        photoUris.take(2).mapNotNull { loadScaledBitmap(it, 512f) }
                     }
-                    buffer.toString()
-                }
-
-                if (jsonString.isNotBlank()) {
-                    val json = JSONObject(jsonString)
-                    val parsed = AvatarSpecsAnalysis(
-                        hairStyle = json.optString("hairStyle", "SHORT"),
-                        shoulderRatio = json.optDouble("shoulderRatio", 1.0).toFloat().coerceIn(0.8f, 1.35f),
-                        headScale = json.optDouble("headScale", 1.0).toFloat().coerceIn(0.85f, 1.25f),
-                        expressiveness = json.optDouble("recommendedExpressiveness", 1.25).toFloat().coerceIn(0.5f, 1.9f),
-                        fluidity = json.optDouble("recommendedFluidity", 1.15).toFloat().coerceIn(0.5f, 1.8f),
-                        pitch = json.optDouble("recommendedPitch", 1.0).toFloat().coerceIn(0.75f, 1.35f),
-                        summary = json.optString("characterSummary", "Avatar personalizado generado desde fotos")
+                    if (bitmaps.isNotEmpty()) {
+                        try {
+                            val promptContent = content {
+                                text(
+                                    "Analiza brevemente a esta persona en las fotos para sugerir el tono de voz, " +
+                                        "expresividad y fluidez que mejor encajan con su persona real. Descripción de voz deseada: $voiceDescription."
+                                )
+                                bitmaps.forEach { bmp -> image(bmp) }
+                            }
+                            val jsonString = runWithFallback(primaryAvatarModel, fallbackAvatarModel) { model ->
+                                val buffer = StringBuilder()
+                                model.generateContentStream(promptContent).collect { chunk ->
+                                    buffer.append(chunk.text.orEmpty())
+                                }
+                                buffer.toString()
+                            }
+                            if (jsonString.isNotBlank()) {
+                                val json = JSONObject(jsonString)
+                                _analyzedSpecs.value = AvatarSpecsAnalysis(
+                                    buildType = json.optString("buildType", "AVERAGE"),
+                                    hairStyle = json.optString("hairStyle", "SHORT_SIDE"),
+                                    facialHair = json.optString("facialHair", "NONE"),
+                                    glasses = json.optString("glasses", "NONE"),
+                                    hatAccessory = json.optString("hatAccessory", "NONE"),
+                                    outfitTop = json.optString("outfitTop", "JACKET"),
+                                    outfitBottom = json.optString("outfitBottom", "JEANS"),
+                                    shoulderRatio = json.optDouble("shoulderRatio", 1.0).toFloat().coerceIn(0.82f, 1.35f),
+                                    waistRatio = json.optDouble("waistRatio", 0.85).toFloat().coerceIn(0.65f, 1.15f),
+                                    hipRatio = json.optDouble("hipRatio", 0.95).toFloat().coerceIn(0.8f, 1.25f),
+                                    headScale = json.optDouble("headScale", 1.0).toFloat().coerceIn(0.88f, 1.15f),
+                                    expressiveness = json.optDouble("recommendedExpressiveness", 1.28).toFloat().coerceIn(0.6f, 1.9f),
+                                    fluidity = json.optDouble("recommendedFluidity", 1.18).toFloat().coerceIn(0.6f, 1.8f),
+                                    pitch = json.optDouble("recommendedPitch", 1.0).toFloat().coerceIn(0.75f, 1.35f),
+                                    summary = json.optString(
+                                        "characterSummary",
+                                        if (rig.hasArmRig) "Persona real animada (cuerpo, brazos y boca articulados)"
+                                        else "Persona real animada con recorte croma"
+                                    )
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Optional Gemini 4 vocal profiling skipped; local photo rig ready", e)
+                            _analyzedSpecs.value = AvatarSpecsAnalysis(
+                                summary = if (rig.hasArmRig) {
+                                    "Persona real aislada y articulada (cabeza, boca y brazos móviles)"
+                                } else {
+                                    "Persona real aislada en croma transparente y animada"
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    _analyzedSpecs.value = AvatarSpecsAnalysis(
+                        summary = if (rig.hasArmRig) {
+                            "Persona real aislada y articulada (modo local TS10)"
+                        } else {
+                            "Persona real aislada en croma transparente"
+                        }
                     )
-                    _analyzedSpecs.value = parsed
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Multimodal photo analysis failed", e)
-                _analyzedSpecs.value = AvatarSpecsAnalysis(
-                    summary = "Rasgos capturados localmente desde ${photoUris.size} foto(s)"
+                Log.e(TAG, "Photo rig generation failed", e)
+                _spriteGenState.value = SpriteGenState.Error(
+                    e.localizedMessage ?: "No se pudo procesar la foto para el avatar animado."
                 )
             } finally {
                 _isAnalyzingPhotos.value = false
@@ -449,12 +550,11 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun loadScaledBitmap(uriStr: String): Bitmap? {
+    private fun loadScaledBitmap(uriStr: String, maxDim: Float): Bitmap? {
         return try {
             val uri = Uri.parse(uriStr)
             appContext.contentResolver.openInputStream(uri)?.use { stream ->
                 val original = BitmapFactory.decodeStream(stream) ?: return null
-                val maxDim = 512f
                 val ratio = minOf(maxDim / original.width, maxDim / original.height, 1f)
                 if (ratio < 1f) {
                     Bitmap.createScaledBitmap(
@@ -490,8 +590,18 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val specs = _analyzedSpecs.value
+            val currentRig = _photoRigData.value
+            val rigJson = currentRig?.toJson().orEmpty()
+            val spritePath = currentRig?.fullCutoutPath?.takeIf { it.isNotBlank() }
+                ?: (_spriteGenState.value as? SpriteGenState.Success)?.spritePath.orEmpty()
+            val effectiveMode = when {
+                rigJson.isNotBlank() && chromaMode == "NEON_WIRE" -> "NEON_WIRE"
+                rigJson.isNotBlank() && chromaMode == "SILHOUETTE" -> "SILHOUETTE"
+                rigJson.isNotBlank() -> "REAL_PHOTO_RIG"
+                else -> chromaMode
+            }
             val entity = VoiceProfileEntity(
-                name = name.ifBlank { "Perfil Conductor" },
+                name = name.ifBlank { "Avatar Humano" },
                 pitch = pitch,
                 speed = speed,
                 intonation = intonation,
@@ -499,26 +609,38 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 voiceSamplePath = voiceSamplePath,
                 sampleDescription = sampleDescription.ifBlank { "Voz humana adaptativa con autoaprendizaje" },
                 photoUris = photoUris.joinToString("|"),
-                characterSummary = specs?.summary ?: if (photoUris.isNotEmpty()) {
-                    "Avatar humano basado en ${photoUris.size} foto(s)"
+                generatedSpritePath = spritePath,
+                rigMetadataJson = rigJson,
+                characterSummary = specs?.summary ?: if (rigJson.isNotBlank()) {
+                    "Persona real de la foto animada con croma"
                 } else {
-                    "Silueta humana equilibrada"
+                    "Silueta humana anatómica equilibrada"
                 },
-                hairStyle = specs?.hairStyle ?: "SHORT",
+                buildType = specs?.buildType ?: "AVERAGE",
+                hairStyle = specs?.hairStyle ?: "SHORT_SIDE",
+                facialHair = specs?.facialHair ?: "NONE",
+                glasses = specs?.glasses ?: "NONE",
+                hatAccessory = specs?.hatAccessory ?: "NONE",
+                outfitTop = specs?.outfitTop ?: "JACKET",
+                outfitBottom = specs?.outfitBottom ?: "JEANS",
                 shoulderRatio = specs?.shoulderRatio ?: 1.0f,
+                waistRatio = specs?.waistRatio ?: 0.85f,
+                hipRatio = specs?.hipRatio ?: 0.95f,
                 headScale = specs?.headScale ?: 1.0f,
                 chromaColorHex = chromaColorHex,
-                chromaMode = chromaMode,
+                chromaMode = effectiveMode,
                 expressiveness = expressiveness,
                 fluidity = fluidity,
                 avatarScale = avatarScale,
                 isActive = true,
-                learningScore = 92.5f,
+                learningScore = 93.0f,
                 interactionCount = 1
             )
             val newId = repository.saveVoiceProfile(entity)
             repository.activateProfile(newId)
             _analyzedSpecs.value = null
+            _photoRigData.value = null
+            _spriteGenState.value = SpriteGenState.Idle
             speechSynthesizer.applyVoiceSettings(pitch, speed, intonation, voiceName)
             speechSynthesizer.speak("Avatar y voz ${entity.name} guardados y activados.")
         }
@@ -536,7 +658,6 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.addConversation("user", userInput, isOffline = false)
 
-            // 1. Offline TS10 command & voice control parser (ultra-low latency)
             val offlineRes = voiceEngine.processOfflineCommand(userInput)
             if (offlineRes.matched) {
                 val reply = executeOfflineAction(offlineRes.action, offlineRes.argument, offlineRes.responseText)
@@ -548,7 +669,6 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // 2. Check connectivity for intermittent road signal
             if (!isNetworkAvailable()) {
                 val offlineMsg = "Sin cobertura en este tramo. Comandos locales TS10 listos: di 'sube el volumen', 'navega a casa', 'abre maps' o 'cambia al perfil noche'."
                 repository.addConversation("model", offlineMsg, isOffline = true, intentType = "OFFLINE_NO_NET")
@@ -557,7 +677,6 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // 3. Gemini 4 Hydrogen online streaming with local memory context + failover
             _uiState.value = UiState.Loading
             try {
                 val recentHistory = repository.getRecentConversationsOnce()
@@ -593,7 +712,6 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                             val currentText = accumulatedText.toString()
                             _uiState.value = UiState.Streaming(currentText)
 
-                            // Stream complete sentences directly to TTS for ultra-low latency live voice
                             val unqueued = currentText.substring(spokenPrefixLen)
                             val sentenceEnd = unqueued.lastIndexOfAny(charArrayOf('.', '!', '?'))
                             if (sentenceEnd >= 12) {
@@ -699,7 +817,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                     argument == "MODE_SILHOUETTE" ->
                         updateActiveProfileParams(chromaMode = "SILHOUETTE")
                     argument == "MODE_PHOTO" ->
-                        updateActiveProfileParams(chromaMode = "PHOTO_AURA")
+                        updateActiveProfileParams(chromaMode = "REAL_PHOTO_RIG")
                     argument.startsWith("COLOR_") ->
                         updateActiveProfileParams(chromaColorHex = argument.removePrefix("COLOR_"))
                 }
@@ -756,7 +874,6 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Silent background self-learning failure shouldn't interrupt driving UX
             }
         }
     }
