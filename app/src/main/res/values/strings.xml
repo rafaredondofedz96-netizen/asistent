@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">TS10 Gemini</string>
+    <string name="cockpit_title">TS10 GEMINI 4 COCKPIT</string>
+    <string name="nav_cockpit">Cockpit</string>
+    <string name="nav_profiles">Avatares y Voz</string>
+    <string name="nav_memory">Memoria IA</string>
+    <string name="nav_settings">Sistema TS10</string>
 </resources>

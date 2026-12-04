@@ -1,14 +1,18 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,10 +22,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
@@ -29,9 +39,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -44,60 +61,102 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
 import coil.compose.AsyncImage
 import com.example.ai.AiViewModel
+import com.example.ui.theme.CockpitAmber
+import com.example.ui.theme.CockpitBorder
+import com.example.ui.theme.CockpitCrimson
+import com.example.ui.theme.CockpitCyan
+import com.example.ui.theme.CockpitEmerald
+import com.example.ui.theme.CockpitObsidian
+import com.example.ui.theme.CockpitSurface
+import com.example.ui.theme.CockpitSurfaceElevated
+import com.example.ui.theme.TextSecondary
 
 @Composable
 fun VoiceProfileScreen(viewModel: AiViewModel) {
+    val context = LocalContext.current
     val voiceProfiles by viewModel.voiceProfiles.collectAsState()
-    val currentPitch by viewModel.currentVoicePitch.collectAsState()
-    val chromaColor by viewModel.chromaColorHex.collectAsState()
+    val availableVoices by viewModel.availableVoices.collectAsState()
+    val isRecordingSample by viewModel.isRecordingSample.collectAsState()
+    val isAnalyzingPhotos by viewModel.isAnalyzingPhotos.collectAsState()
+    val analyzedSpecs by viewModel.analyzedSpecs.collectAsState()
 
     var profileName by remember { mutableStateOf("") }
-    var speed by remember { mutableStateOf(1.0f) }
-    var intonation by remember { mutableStateOf(1.0f) }
-    var selectedPhotoUri by remember { mutableStateOf("") }
+    var voiceDesc by remember { mutableStateOf("Voz humana natural y expresiva") }
+    var pitch by remember { mutableStateOf(1.0f) }
+    var speed by remember { mutableStateOf(1.02f) }
+    var intonation by remember { mutableStateOf(1.15f) }
+    var expressiveness by remember { mutableStateOf(1.25f) }
+    var fluidity by remember { mutableStateOf(1.15f) }
+    var avatarScale by remember { mutableStateOf(1.0f) }
+    var chromaColor by remember { mutableStateOf("#00F0D4") }
+    var chromaMode by remember { mutableStateOf("SILHOUETTE") }
+    var selectedVoiceName by remember { mutableStateOf("") }
+    var selectedPhotoUris by remember { mutableStateOf<List<String>>(emptyList()) }
+    var voiceSamplePath by remember { mutableStateOf("") }
+    var sampleStatus by remember { mutableStateOf("Sin muestra grabada aún") }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            selectedPhotoUri = uri.toString()
+    val multiPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            selectedPhotoUris = uris.map { it.toString() }
+            viewModel.analyzePhotosForAvatar(selectedPhotoUris, voiceDesc)
+        }
+    }
+
+    val recordPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.recordVoiceCloneSample { path, status ->
+                voiceSamplePath = path
+                sampleStatus = status
+            }
+        } else {
+            sampleStatus = "Se necesita permiso de micrófono para clonar voz."
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F111A))
+            .background(CockpitObsidian)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         Text(
-            text = "AVATAR HUMANO Y CLONACIÓN DE VOZ",
-            color = Color(0xFF00FFCC),
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp
+            text = "ESTUDIO DE AVATAR HUMANO Y VOZ",
+            color = CockpitCyan,
+            style = MaterialTheme.typography.titleLarge
         )
         Text(
-            text = "Sube fotos de una persona para generar un avatar de cuerpo entero gesticulante y parlante.",
-            color = Color.LightGray,
+            text = "Sube varias fotos de ejemplo y graba una muestra vocal. Gemini 4 generará el avatar de cuerpo entero estilo croma y calibrará la voz.",
+            color = TextSecondary,
             fontSize = 12.sp
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Create / Clone New Voice & Avatar Profile Card
+        // Creator Card
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1D2B)),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
+            colors = CardDefaults.cardColors(containerColor = CockpitSurface),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CockpitBorder, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Crear Avatar Humano desde Foto",
+                    text = "1. Fotos de Referencia Humana (hasta 5)",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
@@ -105,138 +164,361 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(70.dp)
-                            .clip(CircleShape)
-                            .background(Color.DarkGray)
-                            .border(2.dp, Color(0xFF00FFCC), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (selectedPhotoUri.isNotBlank()) {
-                            AsyncImage(
-                                model = selectedPhotoUri,
-                                contentDescription = "Foto Seleccionada",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                    Button(
+                        onClick = {
+                            multiPhotoLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                        } else {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(32.dp))
-                        }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CockpitSurfaceElevated),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("pick_avatar_photos_button")
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null, tint = CockpitCyan)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (selectedPhotoUris.isEmpty()) "Elegir Fotos" else "${selectedPhotoUris.size} Foto(s)",
+                            color = Color.White,
+                            fontSize = 12.sp
+                        )
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Button(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22283A)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Image, contentDescription = null, tint = Color(0xFF00FFCC))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Seleccionar Foto Humana", color = Color.White, fontSize = 11.sp)
+                    Button(
+                        onClick = { viewModel.analyzePhotosForAvatar(selectedPhotoUris, voiceDesc) },
+                        enabled = selectedPhotoUris.isNotEmpty() && !isAnalyzingPhotos,
+                        colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("analyze_photos_button")
+                    ) {
+                        if (isAnalyzingPhotos) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CockpitObsidian, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Analizar IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                if (selectedPhotoUris.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(selectedPhotoUris) { uri ->
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = "Foto referencia",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.5.dp, CockpitCyan, RoundedCornerShape(12.dp))
+                            )
+                        }
+                    }
+                }
+
+                analyzedSpecs?.let { specs ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF10282A)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Rasgos extraídos por Gemini 4 (${specs.hairStyle}):",
+                                color = CockpitCyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                            Text(text = specs.summary, color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "2. Muestra y Clonación de Voz",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Button(
+                    onClick = {
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) {
+                            viewModel.recordVoiceCloneSample { path, status ->
+                                voiceSamplePath = path
+                                sampleStatus = status
+                            }
+                        } else {
+                            recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    enabled = !isRecordingSample,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isRecordingSample) CockpitCrimson else CockpitSurfaceElevated
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("record_voice_sample_button")
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = CockpitCyan)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isRecordingSample) "Grabando muestra (4.5s)..." else "Grabar Muestra Vocal (con ANC)",
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = sampleStatus, color = CockpitEmerald, fontSize = 11.sp)
+
+                if (availableVoices.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Motor Vocal Base:", color = TextSecondary, fontSize = 12.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(availableVoices) { voice ->
+                            FilterChip(
+                                selected = selectedVoiceName == voice.id,
+                                onClick = { selectedVoiceName = voice.id },
+                                label = { Text(voice.displayName, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CockpitCyan,
+                                    selectedLabelColor = CockpitObsidian
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = profileName,
                     onValueChange = { profileName = it },
-                    placeholder = { Text("Nombre del avatar (ej: Conductor Principal)", color = Color.Gray) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
+                    placeholder = { Text("Nombre del perfil (ej: Copiloto Laura)", color = TextSecondary) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CockpitCyan,
+                        unfocusedBorderColor = CockpitBorder,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_name_input"),
+                    shape = RoundedCornerShape(10.dp),
                     singleLine = true
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = "Tono de Voz (Pitch): ${String.format("%.2f", currentPitch)}x", color = Color.White, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = voiceDesc,
+                    onValueChange = { voiceDesc = it },
+                    label = { Text("Estilo de entonación", color = TextSecondary) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CockpitCyan,
+                        unfocusedBorderColor = CockpitBorder,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    singleLine = true
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("Tono (Pitch): ${String.format("%.2f", pitch)}x · Velocidad: ${String.format("%.2f", speed)}x", color = Color.White, fontSize = 12.sp)
                 Slider(
-                    value = currentPitch,
-                    onValueChange = { viewModel.updateVoicePitch(it) },
-                    valueRange = 0.5f..2.0f
+                    value = pitch,
+                    onValueChange = { pitch = it },
+                    valueRange = 0.6f..1.6f,
+                    colors = SliderDefaults.colors(thumbColor = CockpitCyan, activeTrackColor = CockpitCyan)
+                )
+                Slider(
+                    value = speed,
+                    onValueChange = { speed = it },
+                    valueRange = 0.7f..1.5f,
+                    colors = SliderDefaults.colors(thumbColor = CockpitEmerald, activeTrackColor = CockpitEmerald)
+                )
+
+                Text("Expresividad: ${String.format("%.1f", expressiveness)}x · Fluidez: ${String.format("%.1f", fluidity)}x", color = Color.White, fontSize = 12.sp)
+                Slider(
+                    value = expressiveness,
+                    onValueChange = { expressiveness = it },
+                    valueRange = 0.4f..2.0f,
+                    colors = SliderDefaults.colors(thumbColor = CockpitAmber, activeTrackColor = CockpitAmber)
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
+                Text("Estilo Visual Croma:", color = TextSecondary, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "SILHOUETTE" to "Silueta Croma",
+                        "PHOTO_AURA" to "Foto + Croma",
+                        "NEON_WIRE" to "Neón Wire"
+                    ).forEach { (modeKey, label) ->
+                        FilterChip(
+                            selected = chromaMode == modeKey,
+                            onClick = { chromaMode = modeKey },
+                            label = { Text(label, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CockpitCyan,
+                                selectedLabelColor = CockpitObsidian
+                            )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("#00F0D4", "#10E88A", "#FFB020", "#FF4D6D", "#3B82F6").forEach { hex ->
+                        val c = Color(hex.toColorInt())
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(c)
+                                .border(
+                                    width = if (chromaColor == hex) 3.dp else 1.dp,
+                                    color = if (chromaColor == hex) Color.White else CockpitBorder,
+                                    shape = CircleShape
+                                )
+                                .clickable { chromaColor = hex }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
                 Button(
                     onClick = {
-                        val nameToSave = if (profileName.isNotBlank()) profileName else "Avatar Personalizado"
-                        viewModel.saveNewVoiceProfile(nameToSave, currentPitch, speed, intonation, selectedPhotoUri, chromaColor)
+                        viewModel.saveAndActivateNewProfile(
+                            name = profileName,
+                            pitch = analyzedSpecs?.pitch ?: pitch,
+                            speed = speed,
+                            intonation = intonation,
+                            voiceName = selectedVoiceName,
+                            voiceSamplePath = voiceSamplePath,
+                            sampleDescription = voiceDesc,
+                            photoUris = selectedPhotoUris,
+                            chromaColorHex = chromaColor,
+                            chromaMode = chromaMode,
+                            expressiveness = analyzedSpecs?.expressiveness ?: expressiveness,
+                            fluidity = analyzedSpecs?.fluidity ?: fluidity,
+                            avatarScale = avatarScale
+                        )
                         profileName = ""
-                        selectedPhotoUri = ""
+                        selectedPhotoUris = emptyList()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00FFCC)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("save_activate_profile_button")
                 ) {
-                    Icon(Icons.Default.Mic, contentDescription = null, tint = Color.Black)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Generar y Activar Avatar Parlante", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text("Guardar y Activar Perfil al Instante", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
+        Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = "Perfiles y Avatares Guardados",
+            text = "Perfiles Guardados (Toca para Cargar al Instante)",
             color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
+            style = MaterialTheme.typography.titleMedium
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(voiceProfiles) { profile ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF161925)),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+        voiceProfiles.forEach { profile ->
+            val accentColor = try {
+                Color(profile.chromaColorHex.toColorInt())
+            } catch (_: Exception) {
+                CockpitCyan
+            }
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (profile.isActive) Color(0xFF10282A) else CockpitSurface
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .border(
+                        width = if (profile.isActive) 1.5.dp else 1.dp,
+                        color = if (profile.isActive) accentColor else CockpitBorder,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable { viewModel.activateProfile(profile.id) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.DarkGray),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (profile.photoUri.isNotBlank()) {
-                                    AsyncImage(
-                                        model = profile.photoUri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF00FFCC))
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(text = profile.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(text = "Tono: ${profile.pitch} | IA Autoaprendizaje: ${profile.learningScore}%", color = Color.Gray, fontSize = 10.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(CockpitSurfaceElevated)
+                                .border(2.dp, accentColor, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val firstPhoto = profile.photoUriList().firstOrNull()
+                            if (firstPhoto != null) {
+                                AsyncImage(
+                                    model = firstPhoto,
+                                    contentDescription = profile.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = accentColor)
                             }
                         }
-                        Text(
-                            text = "ACTIVO",
-                            color = Color(0xFF00FFCC),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
-                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(text = profile.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                if (profile.isActive) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(Icons.Default.CheckCircle, contentDescription = "Activo", tint = CockpitEmerald, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            Text(
+                                text = "${profile.chromaMode} · ${profile.photoUriList().size} foto(s) · Aprendizaje ${profile.learningScore.toInt()}%",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = profile.characterSummary,
+                                color = accentColor,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                    if (voiceProfiles.size > 1) {
+                        IconButton(onClick = { viewModel.deleteProfile(profile.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Eliminar perfil", tint = TextSecondary)
+                        }
                     }
                 }
             }
