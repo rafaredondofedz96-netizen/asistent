@@ -1,6 +1,7 @@
 package com.example.audio
 
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -17,6 +18,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.cos
 import kotlin.math.sin
 
 private const val TAG = "CarSpeechSynthesizer"
@@ -32,6 +35,13 @@ class CarSpeechSynthesizer(context: Context) {
     private var tts: TextToSpeech? = null
     private var isReady = false
     private var pulseJob: Job? = null
+    private val utteranceTexts = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var lastRangePulseMs = 0L
+
+    @Volatile
+    private var targetRangeEnergy = 0f
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -70,18 +80,39 @@ class CarSpeechSynthesizer(context: Context) {
                 startEnergyAnimation()
             }
 
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                val text = utteranceId?.let { utteranceTexts[it] }.orEmpty()
+                if (start in 0 until end && end <= text.length) {
+                    val word = text.substring(start, end)
+                    val vowels = word.count { it.lowercaseChar() in "aeiouáéíóúü" }
+                    val hasPunct = word.any { it in ",.;:!?" }
+                    val emphasis = when {
+                        hasPunct && vowels == 0 -> 0.08f
+                        word.length >= 7 || word.any { it in "!?" } -> 0.95f
+                        vowels >= 3 -> 0.84f
+                        vowels >= 1 -> 0.66f
+                        else -> 0.35f
+                    }
+                    targetRangeEnergy = emphasis
+                    lastRangePulseMs = System.currentTimeMillis()
+                }
+            }
+
             override fun onDone(utteranceId: String?) {
+                utteranceId?.let { utteranceTexts.remove(it) }
                 _isSpeaking.value = false
                 stopEnergyAnimation()
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                utteranceId?.let { utteranceTexts.remove(it) }
                 _isSpeaking.value = false
                 stopEnergyAnimation()
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
+                utteranceId?.let { utteranceTexts.remove(it) }
                 _isSpeaking.value = false
                 stopEnergyAnimation()
             }
@@ -139,7 +170,6 @@ class CarSpeechSynthesizer(context: Context) {
         if (cleanText.isEmpty()) return
 
         if (!isReady) {
-            // Brief simulated mouth cadence fallback if TTS engine isn't initialized in container
             scope.launch {
                 _isSpeaking.value = true
                 startEnergyAnimation()
@@ -150,7 +180,6 @@ class CarSpeechSynthesizer(context: Context) {
             return
         }
 
-        // Dynamic natural prosody modulation based on intonation and punctuation
         val naturalPitch = if (cleanText.contains("?")) {
             (currentPitch * (1f + 0.06f * currentIntonation)).coerceIn(0.5f, 2.0f)
         } else {
@@ -160,12 +189,15 @@ class CarSpeechSynthesizer(context: Context) {
         tts?.setSpeechRate(currentSpeed)
 
         val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        if (flushQueue) utteranceTexts.clear()
         val params = Bundle()
         val utteranceId = UUID.randomUUID().toString()
+        utteranceTexts[utteranceId] = cleanText
         tts?.speak(cleanText, queueMode, params, utteranceId)
     }
 
     fun stop() {
+        utteranceTexts.clear()
         tts?.stop()
         _isSpeaking.value = false
         stopEnergyAnimation()
@@ -175,11 +207,24 @@ class CarSpeechSynthesizer(context: Context) {
         if (pulseJob?.isActive == true) return
         pulseJob = scope.launch {
             var phase = 0f
+            var smoothed = 0.35f
             while (isActive && _isSpeaking.value) {
-                phase += 0.35f
-                val syllable = (0.5f + 0.45f * sin(phase) * sin(phase * 0.43f)).coerceIn(0.15f, 1.0f)
-                _speechEnergy.value = syllable
-                delay(45L)
+                phase += 0.28f * currentSpeed.coerceIn(0.75f, 1.4f)
+                val now = System.currentTimeMillis()
+                val rawTarget = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && now - lastRangePulseMs < 320L) {
+                    // Real word-synced modulation when TTS onRangeStart is actively firing
+                    val ageSec = (now - lastRangePulseMs) / 1000f
+                    val syllableOsc = 0.75f + 0.25f * sin(phase * 1.9f)
+                    (targetRangeEnergy * syllableOsc * (1f - ageSec * 1.4f)).coerceIn(0.06f, 1.0f)
+                } else {
+                    // Organic conversational prosody curve with realistic word bursts & micro-pauses
+                    val phraseGate = (sin(phase * 0.31f) + 0.55f).coerceIn(0f, 1.2f)
+                    val syllableWave = 0.52f + 0.32f * sin(phase * 1.45f) + 0.16f * cos(phase * 2.35f)
+                    (phraseGate * syllableWave).coerceIn(0.04f, 0.98f)
+                }
+                smoothed = smoothed * 0.42f + rawTarget * 0.58f
+                _speechEnergy.value = smoothed
+                delay(32L)
             }
             _speechEnergy.value = 0f
         }
@@ -188,6 +233,7 @@ class CarSpeechSynthesizer(context: Context) {
     private fun stopEnergyAnimation() {
         pulseJob?.cancel()
         pulseJob = null
+        targetRangeEnergy = 0f
         _speechEnergy.value = 0f
     }
 

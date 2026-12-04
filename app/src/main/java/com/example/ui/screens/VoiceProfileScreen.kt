@@ -6,6 +6,12 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,6 +99,26 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     val analyzedSpecs by viewModel.analyzedSpecs.collectAsState()
     val spriteGenState by viewModel.spriteGenState.collectAsState()
     val photoRigData by viewModel.photoRigData.collectAsState()
+    val ttsSpeaking by viewModel.isSpeaking.collectAsState()
+    val ttsSpeechEnergy by viewModel.speechEnergy.collectAsState()
+
+    val previewTransition = rememberInfiniteTransition(label = "studioPreviewSpeech")
+    val previewPhase by previewTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 8.0).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "previewSpeechPhase"
+    )
+    val previewCadenceEnergy = if (ttsSpeaking) {
+        ttsSpeechEnergy
+    } else {
+        val phraseGate = (kotlin.math.sin(previewPhase * 0.35f) + 0.5f).coerceIn(0f, 1.15f)
+        val syllable = 0.50f + 0.35f * kotlin.math.sin(previewPhase * 2.1f) + 0.15f * kotlin.math.cos(previewPhase * 3.4f)
+        (phraseGate * syllable).coerceIn(0.02f, 0.96f)
+    }
 
     var profileName by remember { mutableStateOf("") }
     var voiceDesc by remember { mutableStateOf("Voz humana natural y expresiva") }
@@ -246,17 +272,54 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                 if (selectedPhotoUris.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(selectedPhotoUris) { uri ->
-                            AsyncImage(
-                                model = uri,
-                                contentDescription = "Foto referencia",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(1.5.dp, CockpitCyan, RoundedCornerShape(12.dp))
-                            )
+                    val frames = photoRigData?.allFrames().orEmpty()
+                    if (frames.isNotEmpty()) {
+                        Text(
+                            text = "Recortes HD Integrados (${frames.size}/${selectedPhotoUris.size} fotos):",
+                            color = CockpitEmerald,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(frames) { frame ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    AsyncImage(
+                                        model = File(frame.cutoutPath),
+                                        contentDescription = "Recorte ${frame.poseCategory}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0xFF060B12))
+                                            .border(1.5.dp, CockpitEmerald, RoundedCornerShape(12.dp))
+                                    )
+                                    Text(
+                                        text = when (frame.poseCategory) {
+                                            "BASE_FULL" -> "Base"
+                                            "GESTURING" -> "Gesto"
+                                            "PORTRAIT_DETAIL" -> "Rostro"
+                                            else -> "Expres."
+                                        },
+                                        color = TextSecondary,
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(selectedPhotoUris) { uri ->
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Foto referencia",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.5.dp, CockpitCyan, RoundedCornerShape(12.dp))
+                                )
+                            }
                         }
                     }
                 }
@@ -280,12 +343,19 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     ) {
                         ChromaAvatarHud(
                             profile = previewProfile,
-                            isSpeaking = true,
+                            isSpeaking = ttsSpeaking || previewCadenceEnergy > 0.14f,
                             isListening = false,
                             isThinking = isAnalyzingPhotos,
-                            speechEnergy = 0.68f,
+                            speechEnergy = previewCadenceEnergy,
                             micLevel = 0f,
-                            onTap = {},
+                            onTap = {
+                                viewModel.previewAvatarSpeech(
+                                    pitch = analyzedSpecs?.pitch ?: pitch,
+                                    speed = speed,
+                                    intonation = intonation,
+                                    voiceName = selectedVoiceName
+                                )
+                            },
                             onLongPress = {},
                             onSwipeProfile = {},
                             onAdjustExpressiveness = {}
@@ -302,18 +372,17 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                             when (val sState = spriteGenState) {
                                 is SpriteGenState.Loading -> {
                                     Text(
-                                        text = "Recortando fondo y articulando cabeza, boca y brazos de la persona real...",
+                                        text = "Recortando fondo en HD y generando malla corporal con tus ${selectedPhotoUris.size} foto(s)...",
                                         color = CockpitAmber,
                                         fontSize = 11.sp
                                     )
                                 }
                                 is SpriteGenState.Success -> {
+                                    val count = photoRigData?.photosUsedCount ?: 1
                                     val rigInfo = if (photoRigData?.hasArmRig == true) {
-                                        "Misma persona real articulada (cuerpo, brazos, cabeza y boca móviles)."
-                                    } else if (photoRigData?.hasHeadRig == true) {
-                                        "Misma persona real articulada (cabeza, parpadeo y boca móviles)."
+                                        "$count foto(s) fusionadas: malla orgánica continua de cuerpo, brazos, parpadeo y boca."
                                     } else {
-                                        "Misma persona real recortada en croma transparente y animada."
+                                        "$count foto(s) fusionadas con recorte limpio HD y movimiento orgánico."
                                     }
                                     Text(
                                         text = rigInfo,
@@ -330,11 +399,37 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                 }
                                 is SpriteGenState.Idle -> {
                                     Text(
-                                        text = "Elige una foto de cuerpo entero para ver a esa persona animada aquí.",
+                                        text = "Sube hasta 5 fotos (pose normal, sonriendo y gesticulando) para fusionarlas en un avatar vivo.",
                                         color = TextSecondary,
                                         fontSize = 11.sp
                                     )
                                 }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    viewModel.previewAvatarSpeech(
+                                        pitch = analyzedSpecs?.pitch ?: pitch,
+                                        speed = speed,
+                                        intonation = intonation,
+                                        voiceName = selectedVoiceName
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CockpitSurfaceElevated,
+                                    contentColor = CockpitCyan
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("test_avatar_speech_button")
+                            ) {
+                                Text(
+                                    text = if (ttsSpeaking) "Hablando..." else "Probar Voz y Gestos",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
 
                             analyzedSpecs?.let { specs ->
@@ -478,6 +573,12 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     onValueChange = { expressiveness = it },
                     valueRange = 0.4f..2.0f,
                     colors = SliderDefaults.colors(thumbColor = CockpitAmber, activeTrackColor = CockpitAmber)
+                )
+                Slider(
+                    value = fluidity,
+                    onValueChange = { fluidity = it },
+                    valueRange = 0.5f..2.0f,
+                    colors = SliderDefaults.colors(thumbColor = CockpitCyan, activeTrackColor = CockpitCyan)
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))

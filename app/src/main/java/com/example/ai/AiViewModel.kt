@@ -409,6 +409,11 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         activateProfile(next.id)
     }
 
+    fun previewAvatarSpeech(pitch: Float, speed: Float, intonation: Float, voiceName: String) {
+        speechSynthesizer.applyVoiceSettings(pitch, speed, intonation, voiceName)
+        speechSynthesizer.speak("Hola, soy tu copiloto en la radio TS10. Así gesticulo y hablo contigo en carretera.")
+    }
+
     fun updateActiveProfileParams(
         chromaColorHex: String? = null,
         chromaMode: String? = null,
@@ -470,16 +475,16 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 _photoRigData.value = rig
                 _spriteGenState.value = SpriteGenState.Success(rig.fullCutoutPath)
 
-                // 2. Optional Gemini 4 voice/attitude profiling from the reference photos (non-blocking if offline)
+                // 2. Optional Gemini 4 voice/attitude profiling across all uploaded photos (up to 5)
                 if (isNetworkAvailable()) {
                     val bitmaps = withContext(Dispatchers.IO) {
-                        photoUris.take(2).mapNotNull { loadScaledBitmap(it, 512f) }
+                        photoUris.take(5).mapNotNull { loadScaledBitmap(it, 480f) }
                     }
                     if (bitmaps.isNotEmpty()) {
                         try {
                             val promptContent = content {
                                 text(
-                                    "Analiza brevemente a esta persona en las fotos para sugerir el tono de voz, " +
+                                    "Analiza a esta persona en sus ${bitmaps.size} foto(s) para sugerir el tono de voz, " +
                                         "expresividad y fluidez que mejor encajan con su persona real. Descripción de voz deseada: $voiceDescription."
                                 )
                                 bitmaps.forEach { bmp -> image(bmp) }
@@ -510,8 +515,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                                     pitch = json.optDouble("recommendedPitch", 1.0).toFloat().coerceIn(0.75f, 1.35f),
                                     summary = json.optString(
                                         "characterSummary",
-                                        if (rig.hasArmRig) "Persona real animada (cuerpo, brazos y boca articulados)"
-                                        else "Persona real animada con recorte croma"
+                                        "${rig.photosUsedCount} foto(s) integradas con recorte HD y malla corporal"
                                     )
                                 )
                             }
@@ -520,21 +524,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                         } catch (e: Exception) {
                             Log.w(TAG, "Optional Gemini 4 vocal profiling skipped; local photo rig ready", e)
                             _analyzedSpecs.value = AvatarSpecsAnalysis(
-                                summary = if (rig.hasArmRig) {
-                                    "Persona real aislada y articulada (cabeza, boca y brazos móviles)"
-                                } else {
-                                    "Persona real aislada en croma transparente y animada"
-                                }
+                                summary = "${rig.photosUsedCount} foto(s) aisladas en croma HD con malla animada"
                             )
                         }
                     }
                 } else {
                     _analyzedSpecs.value = AvatarSpecsAnalysis(
-                        summary = if (rig.hasArmRig) {
-                            "Persona real aislada y articulada (modo local TS10)"
-                        } else {
-                            "Persona real aislada en croma transparente"
-                        }
+                        summary = "${rig.photosUsedCount} foto(s) aisladas en croma HD (modo local TS10)"
                     )
                 }
             } catch (e: CancellationException) {
