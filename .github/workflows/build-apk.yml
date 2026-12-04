@@ -1,12 +1,14 @@
-name: Build TS10 Car Gemini APK
+name: Build and Release TS10 Car Gemini APK
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build:
+  build-and-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -41,14 +43,29 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Build Versioned APK
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: "1.0.${{ github.run_number }}"
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "TS10-Gemini-v1.0.${{ github.run_number }}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ts10-car-gemini-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ts10-car-gemini-v1.0.${{ github.run_number }}
+          path: TS10-Gemini-v1.0.${{ github.run_number }}.apk
           retention-days: 30
+
+      - name: Publish GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          APK_FILE="TS10-Gemini-${TAG}.apk"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "TS10 Car Gemini ${TAG}" \
+            --notes "Nueva compilación automática (Build #${{ github.run_number }}). Descarga directamente el archivo ${APK_FILE} para instalarlo en tu radio TS10." \
+            || gh release upload "$TAG" "$APK_FILE" --clobber
