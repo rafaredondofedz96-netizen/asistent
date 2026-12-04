@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [ConversationEntity::class, VoiceProfileEntity::class, CommandLogEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class CarDatabase : RoomDatabase() {
@@ -23,7 +23,9 @@ abstract class CarDatabase : RoomDatabase() {
                     context.applicationContext,
                     CarDatabase::class.java,
                     "ts10_car_database"
-                ).build()
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }
