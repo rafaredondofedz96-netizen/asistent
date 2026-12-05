@@ -76,7 +76,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
 import coil.compose.AsyncImage
 import com.example.ai.AiViewModel
-import com.example.ai.VideoGenState
+import com.example.ai.AvatarGenState
 import com.example.data.VoiceProfileEntity
 import com.example.ui.components.ChromaAvatarHud
 import java.io.File
@@ -98,7 +98,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     val isRecordingSample by viewModel.isRecordingSample.collectAsState()
     val isAnalyzingPhotos by viewModel.isAnalyzingPhotos.collectAsState()
     val analyzedSpecs by viewModel.analyzedSpecs.collectAsState()
-    val videoGenState by viewModel.videoGenState.collectAsState()
+    val avatarGenState by viewModel.avatarGenState.collectAsState()
     val ttsSpeaking by viewModel.isSpeaking.collectAsState()
     val ttsSpeechEnergy by viewModel.speechEnergy.collectAsState()
 
@@ -129,7 +129,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     var fluidity by remember { mutableStateOf(1.15f) }
     var avatarScale by remember { mutableStateOf(1.0f) }
     var chromaColor by remember { mutableStateOf("#00F0D4") }
-    var chromaMode by remember { mutableStateOf("VIDEO_AI_AVATAR") }
+    var chromaMode by remember { mutableStateOf("AI_MOTION_AVATAR") }
     var selectedVoiceName by remember { mutableStateOf("") }
     var selectedPhotoUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var voiceSamplePath by remember { mutableStateOf("") }
@@ -140,7 +140,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             selectedPhotoUris = uris.map { it.toString() }
-            viewModel.generateVideoAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
+            viewModel.generateFreeAiAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
         }
     }
 
@@ -157,16 +157,15 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         }
     }
 
-    val videoSuccess = videoGenState as? VideoGenState.Success
+    val avatarSuccess = avatarGenState as? AvatarGenState.Success
 
     val previewProfile = VoiceProfileEntity(
         name = profileName.ifBlank { "Vista Previa" },
         pitch = analyzedSpecs?.pitch ?: pitch,
         speed = speed,
         intonation = intonation,
-        avatarTalkingVideoPath = videoSuccess?.talkingVideoPath.orEmpty(),
-        avatarIdleVideoPath = videoSuccess?.idleVideoPath.orEmpty(),
-        videoModelUsed = videoSuccess?.modelUsed.orEmpty(),
+        generatedSpritePath = avatarSuccess?.idleFramePath.orEmpty(),
+        avatarFramePaths = avatarSuccess?.framePathsPipeDelimited().orEmpty(),
         buildType = analyzedSpecs?.buildType ?: "AVERAGE",
         hairStyle = analyzedSpecs?.hairStyle ?: "SHORT_SIDE",
         facialHair = analyzedSpecs?.facialHair ?: "NONE",
@@ -193,12 +192,12 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
             .padding(16.dp)
     ) {
         Text(
-            text = "ESTUDIO DE VÍDEO IA REAL (VEO 3.1)",
+            text = "ESTUDIO DE AVATAR IA GRATIS (GEMINI)",
             color = CockpitCyan,
             style = MaterialTheme.typography.titleLarge
         )
         Text(
-            text = "Sube hasta 5 fotos de la persona: Gemini 4 bloquea su identidad visual y Veo 3.1 genera un vídeo IA real hablando, parpadeando y gesticulando sin recortes.",
+            text = "Sube hasta 5 fotos sin pagar ni configurar claves: Gemini sintetiza 4 fotogramas de estudio de esa misma persona hablando, gesticulando y parpadeando.",
             color = TextSecondary,
             fontSize = 12.sp
         )
@@ -214,7 +213,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "1. Fotos de Referencia para Vídeo IA (hasta 5 fotos)",
+                    text = "1. Fotos de Referencia (hasta 5 fotos)",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
@@ -250,7 +249,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                     Button(
                         onClick = {
-                            viewModel.generateVideoAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
+                            viewModel.generateFreeAiAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
                         },
                         enabled = selectedPhotoUris.isNotEmpty() && !isAnalyzingPhotos,
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
@@ -264,12 +263,43 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                         } else {
                             Icon(Icons.Default.Videocam, contentDescription = null)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Generar Vídeo IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Generar Avatar IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
 
-                if (selectedPhotoUris.isNotEmpty()) {
+                if (avatarSuccess != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Fotogramas IA generados (${avatarSuccess.photosUsedCount} foto(s) de referencia):",
+                        color = CockpitEmerald,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val labeledFrames = listOf(
+                        "Base" to avatarSuccess.idleFramePath,
+                        "Habla" to avatarSuccess.talkMidFramePath,
+                        "Gestos" to avatarSuccess.talkHighFramePath,
+                        "Parpadeo" to avatarSuccess.blinkFramePath
+                    ).filter { it.second.isNotBlank() }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(labeledFrames) { (label, path) ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AsyncImage(
+                                    model = File(path),
+                                    contentDescription = label,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.5.dp, CockpitEmerald, RoundedCornerShape(12.dp))
+                                )
+                                Text(text = label, color = TextSecondary, fontSize = 9.sp)
+                            }
+                        }
+                    }
+                } else if (selectedPhotoUris.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(selectedPhotoUris) { uri ->
@@ -288,7 +318,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Live Video Avatar Preview Box + Veo 3.1 Generation Progress / Error Readout
+                // Live AI Avatar Preview Box + Generation Progress / Error Readout
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0F18)),
                     shape = RoundedCornerShape(14.dp),
@@ -305,7 +335,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     ) {
                         ChromaAvatarHud(
                             profile = previewProfile,
-                            isSpeaking = ttsSpeaking || (videoSuccess != null && previewCadenceEnergy > 0.14f) || (videoSuccess == null && previewCadenceEnergy > 0.14f),
+                            isSpeaking = ttsSpeaking || previewCadenceEnergy > 0.14f,
                             isListening = false,
                             isThinking = isAnalyzingPhotos,
                             speechEnergy = previewCadenceEnergy,
@@ -325,22 +355,22 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Avatar Vídeo IA Real",
+                                text = "Avatar IA Multi-Fotograma",
                                 color = CockpitCyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            when (val vState = videoGenState) {
-                                is VideoGenState.Generating -> {
+                            when (val aState = avatarGenState) {
+                                is AvatarGenState.Generating -> {
                                     Text(
-                                        text = vState.statusMessage,
+                                        text = aState.statusMessage,
                                         color = CockpitAmber,
                                         fontSize = 11.sp
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
                                     LinearProgressIndicator(
-                                        progress = { vState.progress.coerceIn(0.05f, 1f) },
+                                        progress = { aState.progress.coerceIn(0.05f, 1f) },
                                         color = CockpitCyan,
                                         trackColor = CockpitSurfaceElevated,
                                         modifier = Modifier
@@ -349,36 +379,23 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                             .clip(RoundedCornerShape(3.dp))
                                     )
                                 }
-                                is VideoGenState.Success -> {
-                                    val dualLabel = if (vState.idleVideoPath.isNotBlank()) {
-                                        "Doble vídeo HD (habla + escucha)"
-                                    } else {
-                                        "Vídeo HD de gesticulación"
-                                    }
+                                is AvatarGenState.Success -> {
                                     Text(
-                                        text = "$dualLabel generado con ${vState.modelUsed} usando ${vState.photosUsedCount} foto(s).",
+                                        text = "Secuencia IA generada gratis desde ${aState.photosUsedCount} foto(s) con habla, gestos y parpadeo reales.",
                                         color = CockpitEmerald,
                                         fontSize = 11.sp
                                     )
                                 }
-                                is VideoGenState.MissingApiKey -> {
+                                is AvatarGenState.Error -> {
                                     Text(
-                                        text = vState.message,
-                                        color = CockpitCrimson,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                is VideoGenState.Error -> {
-                                    Text(
-                                        text = vState.message,
+                                        text = aState.message,
                                         color = CockpitCrimson,
                                         fontSize = 11.sp
                                     )
                                 }
-                                is VideoGenState.Idle -> {
+                                is AvatarGenState.Idle -> {
                                     Text(
-                                        text = "Sube hasta 5 fotos (cuerpo entero o rostro) y pulsa 'Generar Vídeo IA' para renderizar un MP4 real.",
+                                        text = "Sube hasta 5 fotos (cuerpo entero o rostro) y pulsa 'Generar Avatar IA' sin necesidad de clave ni pagos.",
                                         color = TextSecondary,
                                         fontSize = 11.sp
                                     )
@@ -564,7 +581,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                 Text("Estilo Visual del HUD:", color = TextSecondary, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        "VIDEO_AI_AVATAR" to "Vídeo IA Real",
+                        "AI_MOTION_AVATAR" to "Avatar IA Real",
                         "SILHOUETTE" to "Silueta",
                         "NEON_WIRE" to "Neón Wire"
                     ).forEach { (modeKey, label) ->
@@ -704,7 +721,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = "Activo", tint = CockpitEmerald, modifier = Modifier.size(15.dp))
                                 }
                             }
-                            val modeBadge = if (profile.avatarTalkingVideoPath.isNotBlank()) "Vídeo IA (${profile.videoModelUsed.ifBlank { "Veo" }})" else "${profile.buildType} · ${profile.outfitTop}"
+                            val modeBadge = if (profile.avatarFramePaths.isNotBlank()) "Avatar IA (${profile.avatarFrameList().size} poses)" else "${profile.buildType} · ${profile.outfitTop}"
                             Text(
                                 text = modeBadge,
                                 color = TextSecondary,

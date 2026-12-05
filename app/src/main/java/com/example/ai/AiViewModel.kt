@@ -68,22 +68,29 @@ sealed interface UiState {
     data class Error(val message: String) : UiState
 }
 
-sealed interface VideoGenState {
-    data object Idle : VideoGenState
+sealed interface AvatarGenState {
+    data object Idle : AvatarGenState
     data class Generating(
         val statusMessage: String,
         val progress: Float = 0.08f
-    ) : VideoGenState
+    ) : AvatarGenState
 
     data class Success(
-        val talkingVideoPath: String,
-        val idleVideoPath: String,
-        val modelUsed: String,
+        val idleFramePath: String,
+        val talkMidFramePath: String,
+        val talkHighFramePath: String,
+        val blinkFramePath: String,
         val photosUsedCount: Int
-    ) : VideoGenState
+    ) : AvatarGenState {
+        fun framePathsPipeDelimited(): String = listOf(
+            idleFramePath,
+            talkMidFramePath,
+            talkHighFramePath,
+            blinkFramePath
+        ).filter { it.isNotBlank() }.joinToString("|")
+    }
 
-    data class MissingApiKey(val message: String) : VideoGenState
-    data class Error(val message: String) : VideoGenState
+    data class Error(val message: String) : AvatarGenState
 }
 
 data class AvatarSpecsAnalysis(
@@ -176,8 +183,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val _analyzedSpecs = MutableStateFlow<AvatarSpecsAnalysis?>(null)
     val analyzedSpecs: StateFlow<AvatarSpecsAnalysis?> = _analyzedSpecs.asStateFlow()
 
-    private val _videoGenState = MutableStateFlow<VideoGenState>(VideoGenState.Idle)
-    val videoGenState: StateFlow<VideoGenState> = _videoGenState.asStateFlow()
+    private val _avatarGenState = MutableStateFlow<AvatarGenState>(AvatarGenState.Idle)
+    val avatarGenState: StateFlow<AvatarGenState> = _avatarGenState.asStateFlow()
 
     private val _localThumbPath = MutableStateFlow("")
     val localThumbPath: StateFlow<String> = _localThumbPath.asStateFlow()
@@ -464,11 +471,12 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Uses Gemini 4 across all uploaded photos (up to 5) for visual identity locking,
-     * then calls the real Veo 3.1 AI Video Generation engine to synthesize looping talking/gesturing
-     * and attentive listening MP4 avatar videos of the exact person.
+     * Uses Firebase AI Logic (free via Firebase App Check, no API key required):
+     * 1) Gemini 4 extracts visual identity & vocal style from up to 5 uploaded photos.
+     * 2) Gemini Nano Banana 2.1 synthesizes 4 pixel-locked studio keyframes (idle, speaking mid,
+     *    expressive hand-gesturing speech, and natural blink) of the exact same person.
      */
-    fun generateVideoAvatarFromPhotos(
+    fun generateFreeAiAvatarFromPhotos(
         photoUris: List<String>,
         voiceDescription: String,
         chromaColorHex: String
@@ -476,40 +484,23 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         if (photoUris.isEmpty()) return
         viewModelScope.launch {
             _isAnalyzingPhotos.value = true
-            _videoGenState.value = VideoGenState.Generating(
-                statusMessage = "Validando motor de vídeo IA Veo 3.1...",
-                progress = 0.04f
+            _avatarGenState.value = AvatarGenState.Generating(
+                statusMessage = "Analizando rasgos y vestimenta en tus ${photoUris.take(5).size} foto(s)...",
+                progress = 0.06f
             )
             try {
-                // Save persistent local thumbnail copy so profile card icon always renders reliably
-                val thumbPath = withContext(Dispatchers.IO) {
-                    saveLocalThumbnail(photoUris.first())
-                }
-                _localThumbPath.value = thumbPath
-
-                if (!VeoVideoAvatarEngine.isApiKeyConfigured()) {
-                    _videoGenState.value = VideoGenState.MissingApiKey(
-                        "Configura VEO_VIDEO_API_KEY en el panel Secrets de AI Studio para generar vídeo IA real con Veo 3.1."
-                    )
-                    return@launch
-                }
-
                 if (!isNetworkAvailable()) {
-                    _videoGenState.value = VideoGenState.Error(
-                        "Se necesita conexión a internet para generar el vídeo del avatar con Veo 3.1."
+                    _avatarGenState.value = AvatarGenState.Error(
+                        "Se necesita conexión a internet para generar los fotogramas con Gemini IA."
                     )
                     return@launch
                 }
 
-                // Step 1: Gemini 4 multi-photo visual lock across up to 5 uploaded photos
-                _videoGenState.value = VideoGenState.Generating(
-                    statusMessage = "Analizando rasgos, gestos y ropa de tus ${photoUris.take(5).size} foto(s) con Gemini 4...",
-                    progress = 0.07f
-                )
+                // Step 1: Gemini 4 multi-photo character lock across up to 5 uploaded photos
                 val bitmaps = withContext(Dispatchers.IO) {
                     photoUris.take(5).mapNotNull { loadScaledBitmap(it, 512f) }
                 }
-                var veoVisualLock = ""
+                var characterLock = ""
                 if (bitmaps.isNotEmpty()) {
                     try {
                         val promptContent = content {
@@ -517,7 +508,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                                 "Analiza a esta misma persona en estas ${bitmaps.size} foto(s). " +
                                     "Extrae con máxima fidelidad su apariencia física, peinado, vestimenta y sugiere tono vocal. " +
                                     "En 'veoVisualLock', redacta en inglés una descripción visual muy fiel y precisa (máx. 60 palabras) " +
-                                    "para que Veo 3.1 genere exactamente a esta persona hablando y gesticulando. Estilo de voz: $voiceDescription."
+                                    "para sintetizar exactamente a esta persona en estudio. Estilo de voz: $voiceDescription."
                             )
                             bitmaps.forEach { bmp -> image(bmp) }
                         }
@@ -530,7 +521,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         if (jsonString.isNotBlank()) {
                             val json = JSONObject(jsonString)
-                            veoVisualLock = json.optString("veoVisualLock", "")
+                            characterLock = json.optString("veoVisualLock", "")
                             _analyzedSpecs.value = AvatarSpecsAnalysis(
                                 buildType = json.optString("buildType", "AVERAGE"),
                                 hairStyle = json.optString("hairStyle", "SHORT_SIDE"),
@@ -546,77 +537,61 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                                 expressiveness = json.optDouble("recommendedExpressiveness", 1.28).toFloat().coerceIn(0.6f, 1.9f),
                                 fluidity = json.optDouble("recommendedFluidity", 1.18).toFloat().coerceIn(0.6f, 1.8f),
                                 pitch = json.optDouble("recommendedPitch", 1.0).toFloat().coerceIn(0.75f, 1.35f),
-                                veoVisualLock = veoVisualLock,
+                                veoVisualLock = characterLock,
                                 summary = json.optString(
                                     "characterSummary",
-                                    "Vídeo IA real basado en ${bitmaps.size} foto(s)"
+                                    "Avatar IA multi-fotograma desde ${bitmaps.size} foto(s)"
                                 )
                             )
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "Gemini 4 multi-photo pre-analysis skipped; proceeding directly to Veo", e)
+                        Log.w(TAG, "Gemini 4 multi-photo pre-analysis skipped; proceeding directly to image motion", e)
                     } finally {
                         bitmaps.forEach { it.recycle() }
                     }
                 }
 
-                // Step 2: Real Veo 3.1 AI video generation (talking+gesturing + attentive idle)
-                val result = VeoVideoAvatarEngine.generateAvatarVideos(
+                // Step 2: Free Firebase AI Logic multi-frame synthesis (idle, talking mid, gesturing, blink)
+                val result = FirebaseAvatarMotionEngine.generateSynchronizedAvatarFrames(
                     context = appContext,
                     photoUris = photoUris,
-                    characterPromptLock = veoVisualLock,
+                    characterPromptLock = characterLock,
                     voiceStyle = voiceDescription,
                     chromaAccentHex = chromaColorHex
                 ) { status, progress ->
-                    _videoGenState.value = VideoGenState.Generating(
+                    _avatarGenState.value = AvatarGenState.Generating(
                         statusMessage = status,
                         progress = progress
                     )
                 }
 
                 when (result) {
-                    is VeoVideoResult.Success -> {
-                        _videoGenState.value = VideoGenState.Success(
-                            talkingVideoPath = result.talkingVideoPath,
-                            idleVideoPath = result.idleVideoPath,
-                            modelUsed = result.modelUsed,
-                            photosUsedCount = result.photosReferencedCount
+                    is AvatarMotionResult.Success -> {
+                        _localThumbPath.value = result.idleFramePath
+                        _avatarGenState.value = AvatarGenState.Success(
+                            idleFramePath = result.idleFramePath,
+                            talkMidFramePath = result.talkMidFramePath,
+                            talkHighFramePath = result.talkHighFramePath,
+                            blinkFramePath = result.blinkFramePath,
+                            photosUsedCount = result.photosUsedCount
                         )
                     }
-                    is VeoVideoResult.MissingApiKey -> {
-                        _videoGenState.value = VideoGenState.MissingApiKey(result.message)
-                    }
-                    is VeoVideoResult.Error -> {
-                        _videoGenState.value = VideoGenState.Error(result.message)
+                    is AvatarMotionResult.Error -> {
+                        _avatarGenState.value = AvatarGenState.Error(result.message)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Video avatar generation failed", e)
-                _videoGenState.value = VideoGenState.Error(
-                    e.localizedMessage ?: "No se pudo generar el vídeo del avatar."
+                Log.e(TAG, "Free AI avatar generation failed", e)
+                _avatarGenState.value = AvatarGenState.Error(
+                    e.localizedMessage ?: "No se pudo generar el avatar con IA."
                 )
             } finally {
                 _isAnalyzingPhotos.value = false
             }
-        }
-    }
-
-    private fun saveLocalThumbnail(uriStr: String): String {
-        return try {
-            val bmp = loadScaledBitmap(uriStr, 384f) ?: return ""
-            val file = File(appContext.filesDir, "avatar_thumb_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(file).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            }
-            bmp.recycle()
-            file.absolutePath
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to save thumbnail", e)
-            ""
         }
     }
 
@@ -660,18 +635,16 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val specs = _analyzedSpecs.value
-            val videoSuccess = _videoGenState.value as? VideoGenState.Success
-            val talkingPath = videoSuccess?.talkingVideoPath.orEmpty()
-            val idlePath = videoSuccess?.idleVideoPath.orEmpty()
-            val modelUsed = videoSuccess?.modelUsed.orEmpty()
+            val avatarSuccess = _avatarGenState.value as? AvatarGenState.Success
+            val framePaths = avatarSuccess?.framePathsPipeDelimited().orEmpty()
             val effectiveMode = when {
-                talkingPath.isNotBlank() && chromaMode == "NEON_WIRE" -> "NEON_WIRE"
-                talkingPath.isNotBlank() && chromaMode == "SILHOUETTE" -> "SILHOUETTE"
-                talkingPath.isNotBlank() -> "VIDEO_AI_AVATAR"
+                framePaths.isNotBlank() && chromaMode == "NEON_WIRE" -> "NEON_WIRE"
+                framePaths.isNotBlank() && chromaMode == "SILHOUETTE" -> "SILHOUETTE"
+                framePaths.isNotBlank() -> "AI_MOTION_AVATAR"
                 else -> chromaMode
             }
             val entity = VoiceProfileEntity(
-                name = name.ifBlank { "Avatar Vídeo IA" },
+                name = name.ifBlank { "Avatar IA Real" },
                 pitch = pitch,
                 speed = speed,
                 intonation = intonation,
@@ -679,13 +652,12 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 voiceSamplePath = voiceSamplePath,
                 sampleDescription = sampleDescription.ifBlank { "Voz humana adaptativa con autoaprendizaje" },
                 photoUris = photoUris.joinToString("|"),
-                generatedSpritePath = _localThumbPath.value,
+                generatedSpritePath = _localThumbPath.value.ifBlank { avatarSuccess?.idleFramePath.orEmpty() },
                 rigMetadataJson = "",
-                avatarTalkingVideoPath = talkingPath,
-                avatarIdleVideoPath = idlePath,
-                videoModelUsed = modelUsed,
-                characterSummary = specs?.summary ?: if (talkingPath.isNotBlank()) {
-                    "Avatar de vídeo IA real ($modelUsed)"
+                avatarFramePaths = framePaths,
+                videoModelUsed = if (framePaths.isNotBlank()) "Gemini Nano Banana" else "",
+                characterSummary = specs?.summary ?: if (framePaths.isNotBlank()) {
+                    "Avatar IA animado con gestos y habla sincronizados"
                 } else {
                     "Silueta humana anatómica equilibrada"
                 },
@@ -713,9 +685,9 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             repository.activateProfile(newId)
             _analyzedSpecs.value = null
             _localThumbPath.value = ""
-            _videoGenState.value = VideoGenState.Idle
+            _avatarGenState.value = AvatarGenState.Idle
             speechSynthesizer.applyVoiceSettings(pitch, speed, intonation, voiceName)
-            speechSynthesizer.speak("Avatar de vídeo y voz ${entity.name} guardados y activados.")
+            speechSynthesizer.speak("Avatar y voz ${entity.name} guardados y activados.")
         }
     }
 
@@ -890,7 +862,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                     argument == "MODE_SILHOUETTE" ->
                         updateActiveProfileParams(chromaMode = "SILHOUETTE")
                     argument == "MODE_PHOTO" ->
-                        updateActiveProfileParams(chromaMode = "VIDEO_AI_AVATAR")
+                        updateActiveProfileParams(chromaMode = "AI_MOTION_AVATAR")
                     argument.startsWith("COLOR_") ->
                         updateActiveProfileParams(chromaColorHex = argument.removePrefix("COLOR_"))
                 }

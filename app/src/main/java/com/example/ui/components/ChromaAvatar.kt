@@ -1,8 +1,6 @@
 package com.example.ui.components
 
-import android.graphics.Matrix
-import android.net.Uri
-import android.view.TextureView
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -13,6 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -25,13 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,27 +34,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.toColorInt
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.exoplayer.ExoPlayer
 import com.example.data.VoiceProfileEntity
 import java.io.File
 import kotlin.math.cos
@@ -82,15 +70,22 @@ fun ChromaAvatarHud(
     modifier: Modifier = Modifier
 ) {
     val chromaHex = profile?.chromaColorHex ?: "#00F0D4"
-    val chromaMode = profile?.chromaMode ?: "VIDEO_AI_AVATAR"
+    val chromaMode = profile?.chromaMode ?: "AI_MOTION_AVATAR"
     val expressiveness = (profile?.expressiveness ?: 1.25f).coerceIn(0.3f, 2.0f)
     val fluidity = (profile?.fluidity ?: 1.15f).coerceIn(0.3f, 2.0f)
     val avatarScale = (profile?.avatarScale ?: 1.0f).coerceIn(0.6f, 1.5f)
-    val talkingVideoPath = profile?.avatarTalkingVideoPath.orEmpty()
-    val idleVideoPath = profile?.avatarIdleVideoPath.orEmpty()
+    val framePaths = profile?.avatarFrameList().orEmpty()
+    val fallbackSprite = profile?.generatedSpritePath.orEmpty()
 
-    val hasValidVideo = remember(talkingVideoPath) {
-        talkingVideoPath.isNotBlank() && File(talkingVideoPath).exists()
+    val validFramePaths = remember(framePaths, fallbackSprite) {
+        val list = framePaths.filter { File(it).exists() }
+        if (list.isNotEmpty()) {
+            list
+        } else if (fallbackSprite.isNotBlank() && File(fallbackSprite).exists()) {
+            listOf(fallbackSprite)
+        } else {
+            emptyList()
+        }
     }
 
     val baseColor = try {
@@ -142,7 +137,7 @@ fun ChromaAvatarHud(
             isListening -> micLevel.coerceIn(0.10f, 0.55f)
             else -> 0.06f
         },
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "smoothGesture"
     )
 
@@ -189,16 +184,19 @@ fun ChromaAvatarHud(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        if (hasValidVideo && chromaMode != "NEON_WIRE") {
-            VideoAiAvatarPlayer(
-                talkingVideoPath = talkingVideoPath,
-                idleVideoPath = idleVideoPath,
+        if (validFramePaths.isNotEmpty() && chromaMode != "NEON_WIRE") {
+            AiMotionFramesAvatar(
+                framePaths = validFramePaths,
                 baseColor = baseColor,
                 applySilhouetteTint = chromaMode == "SILHOUETTE",
                 isSpeaking = isSpeaking,
                 isListening = isListening,
-                speechEnergy = smoothGestureEnergy,
+                speechEnergy = rawSpeakEnergy,
+                gestureEnergy = smoothGestureEnergy,
+                expressiveness = expressiveness,
                 fluidity = fluidity,
+                breathPhase = breathPhase,
+                blinkValue = blinkValue,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = 22.dp)
@@ -224,9 +222,9 @@ fun ChromaAvatarHud(
 
         val stateLabel = when {
             isSpeaking -> "HABLANDO"
-            isThinking -> "GENERANDO IA..."
+            isThinking -> "SINTETIZANDO IA..."
             isListening -> "ESCUCHANDO"
-            hasValidVideo -> profile?.name?.take(12)?.uppercase() ?: "VEO 3.1 HD"
+            validFramePaths.isNotEmpty() -> profile?.name?.take(12)?.uppercase() ?: "AVATAR IA"
             else -> profile?.name?.take(12)?.uppercase() ?: "TS10 LISTO"
         }
         Text(
@@ -244,94 +242,54 @@ fun ChromaAvatarHud(
 }
 
 @Composable
-private fun VideoAiAvatarPlayer(
-    talkingVideoPath: String,
-    idleVideoPath: String,
+private fun AiMotionFramesAvatar(
+    framePaths: List<String>,
     baseColor: Color,
     applySilhouetteTint: Boolean,
     isSpeaking: Boolean,
     isListening: Boolean,
     speechEnergy: Float,
+    gestureEnergy: Float,
+    expressiveness: Float,
     fluidity: Float,
+    breathPhase: Float,
+    blinkValue: Float,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val hasIdleClip = remember(idleVideoPath) {
-        idleVideoPath.isNotBlank() && File(idleVideoPath).exists()
-    }
-    val activeVideoPath = if (isSpeaking || !hasIdleClip) talkingVideoPath else idleVideoPath
-
-    var videoW by remember { mutableIntStateOf(0) }
-    var videoH by remember { mutableIntStateOf(0) }
-    var textureRef by remember { mutableStateOf<TextureView?>(null) }
-
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ALL
-            volume = 0f
-            playWhenReady = true
+    val decodedFrames: List<ImageBitmap> = remember(framePaths) {
+        framePaths.mapNotNull { path ->
+            BitmapFactory.decodeFile(path)?.asImageBitmap()
         }
     }
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                videoW = videoSize.width
-                videoH = videoSize.height
-                textureRef?.let { applyCenterCropMatrix(it, videoW, videoH) }
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
-    }
+    if (decodedFrames.isEmpty()) return
 
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> {
-                    if (isSpeaking || hasIdleClip) exoPlayer.play()
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
+    val idleBmp = decodedFrames[0]
+    val talkMidBmp = decodedFrames.getOrElse(1) { idleBmp }
+    val talkHighBmp = decodedFrames.getOrElse(2) { talkMidBmp }
+    val blinkBmp = decodedFrames.getOrElse(3) { idleBmp }
 
-    LaunchedEffect(activeVideoPath) {
-        val uri = Uri.fromFile(File(activeVideoPath))
-        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-        exoPlayer.prepare()
-    }
+    val scaledEnergy = (speechEnergy * expressiveness).coerceIn(0f, 1.3f)
+    val midTargetAlpha by animateFloatAsState(
+        targetValue = if (isSpeaking && scaledEnergy in 0.12f..0.52f) 1f else 0f,
+        animationSpec = tween(durationMillis = (115f / fluidity).toInt().coerceIn(60, 170), easing = LinearEasing),
+        label = "talkMidAlpha"
+    )
+    val highTargetAlpha by animateFloatAsState(
+        targetValue = if (isSpeaking && scaledEnergy > 0.52f) 1f else 0f,
+        animationSpec = tween(durationMillis = (105f / fluidity).toInt().coerceIn(60, 160), easing = LinearEasing),
+        label = "talkHighAlpha"
+    )
+    val blinkTargetAlpha by animateFloatAsState(
+        targetValue = if (!isSpeaking && blinkValue < 0.42f && blinkBmp !== idleBmp) 1f else 0f,
+        animationSpec = tween(durationMillis = 80, easing = LinearEasing),
+        label = "blinkAlpha"
+    )
 
-    LaunchedEffect(isSpeaking, hasIdleClip, fluidity, speechEnergy) {
-        if (isSpeaking) {
-            val speed = (0.94f + speechEnergy * 0.20f) * fluidity.coerceIn(0.75f, 1.45f)
-            exoPlayer.playbackParameters = PlaybackParameters(speed.coerceIn(0.65f, 1.65f))
-            exoPlayer.playWhenReady = true
-            exoPlayer.play()
-        } else if (hasIdleClip) {
-            exoPlayer.playbackParameters = PlaybackParameters(fluidity.coerceIn(0.80f, 1.15f))
-            exoPlayer.playWhenReady = true
-            exoPlayer.play()
-        } else {
-            // Only the speaking clip was generated; pause calmly on neutral pose while silent
-            exoPlayer.playWhenReady = false
-            exoPlayer.pause()
-        }
-    }
-
+    val breathScale = 1f + sin(breathPhase) * 0.008f
     val shape = RoundedCornerShape(24.dp)
     val rimAlpha = when {
-        isSpeaking -> (0.55f + speechEnergy * 0.45f).coerceIn(0.55f, 1f)
+        isSpeaking -> (0.55f + gestureEnergy * 0.45f).coerceIn(0.55f, 1f)
         isListening -> 0.65f
         else -> 0.34f
     }
@@ -344,39 +302,58 @@ private fun VideoAiAvatarPlayer(
                 width = if (isSpeaking) 2.dp else 1.2.dp,
                 color = baseColor.copy(alpha = rimAlpha),
                 shape = shape
-            )
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = false
-                    exoPlayer.setVideoTextureView(this)
-                    textureRef = this
-                    addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                        (view as? TextureView)?.let { tv ->
-                            if (videoW > 0 && videoH > 0) {
-                                applyCenterCropMatrix(tv, videoW, videoH)
-                            }
-                        }
-                    }
-                }
-            },
-            update = { tv ->
-                if (videoW > 0 && videoH > 0) {
-                    applyCenterCropMatrix(tv, videoW, videoH)
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        val frameModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = breathScale
+                scaleY = breathScale
+            }
 
-        // Feathered obsidian studio vignette + optional silhouette chroma tint
+        Image(
+            bitmap = idleBmp,
+            contentDescription = "Avatar IA base",
+            contentScale = ContentScale.Crop,
+            modifier = frameModifier
+        )
+        if (talkMidBmp !== idleBmp && midTargetAlpha > 0.01f) {
+            Image(
+                bitmap = talkMidBmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = midTargetAlpha,
+                modifier = frameModifier
+            )
+        }
+        if (talkHighBmp !== idleBmp && highTargetAlpha > 0.01f) {
+            Image(
+                bitmap = talkHighBmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = highTargetAlpha,
+                modifier = frameModifier
+            )
+        }
+        if (blinkBmp !== idleBmp && blinkTargetAlpha > 0.01f) {
+            Image(
+                bitmap = blinkBmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = blinkTargetAlpha,
+                modifier = frameModifier
+            )
+        }
+
+        // Studio feathered vignette blending into cockpit HUD
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color(0x6605070B),
+                            Color(0x5505070B),
                             Color.Transparent,
                             Color.Transparent,
                             Color(0xCC05070B)
@@ -392,29 +369,6 @@ private fun VideoAiAvatarPlayer(
             )
         }
     }
-}
-
-private fun applyCenterCropMatrix(textureView: TextureView, videoWidth: Int, videoHeight: Int) {
-    val viewWidth = textureView.width.toFloat()
-    val viewHeight = textureView.height.toFloat()
-    if (viewWidth <= 0f || viewHeight <= 0f || videoWidth <= 0 || videoHeight <= 0) return
-
-    val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
-    val viewAspect = viewWidth / viewHeight
-
-    val scaleX: Float
-    val scaleY: Float
-    if (videoAspect > viewAspect) {
-        scaleX = videoAspect / viewAspect
-        scaleY = 1f
-    } else {
-        scaleX = 1f
-        scaleY = viewAspect / videoAspect
-    }
-
-    val matrix = Matrix()
-    matrix.setScale(scaleX, scaleY, viewWidth * 0.5f, viewHeight * 0.35f)
-    textureView.setTransform(matrix)
 }
 
 @Composable

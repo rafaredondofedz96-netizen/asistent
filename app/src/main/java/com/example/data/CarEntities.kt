@@ -24,10 +24,11 @@ data class VoiceProfileEntity(
     val voiceSamplePath: String = "",
     val sampleDescription: String = "",
     val photoUris: String = "", // Pipe-delimited reference photo URIs
-    val generatedSpritePath: String = "", // Local thumbnail JPEG for saved profile cards
+    val generatedSpritePath: String = "", // Primary thumbnail/idle studio portrait JPEG
     val rigMetadataJson: String = "", // Legacy metadata field
-    val avatarTalkingVideoPath: String = "", // Real AI Veo 3.1 MP4 video speaking & gesturing
-    val avatarIdleVideoPath: String = "", // Real AI Veo 3.1 MP4 video attentive listening loop
+    val avatarFramePaths: String = "", // Pipe-delimited synchronized AI frames: idle|talkMid|talkHigh|blink
+    val avatarTalkingVideoPath: String = "", // Optional MP4 path
+    val avatarIdleVideoPath: String = "",
     val videoModelUsed: String = "",
     val characterSummary: String = "Silueta humana anatómica equilibrada",
     val buildType: String = "AVERAGE", // SLIM, ATHLETIC, CURVY, BROAD, AVERAGE
@@ -42,7 +43,7 @@ data class VoiceProfileEntity(
     val hipRatio: Float = 0.95f,
     val headScale: Float = 1.0f,
     val chromaColorHex: String = "#00F0D4",
-    val chromaMode: String = "VIDEO_AI_AVATAR", // VIDEO_AI_AVATAR, SILHOUETTE, NEON_WIRE
+    val chromaMode: String = "AI_MOTION_AVATAR", // AI_MOTION_AVATAR, SILHOUETTE, NEON_WIRE
     val expressiveness: Float = 1.25f,
     val fluidity: Float = 1.15f,
     val avatarScale: Float = 1.0f,
@@ -52,6 +53,9 @@ data class VoiceProfileEntity(
 ) {
     fun photoUriList(): List<String> =
         photoUris.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun avatarFrameList(): List<String> =
+        avatarFramePaths.split("|").map { it.trim() }.filter { it.isNotEmpty() }
 }
 
 @Entity(tableName = "user_memories")
