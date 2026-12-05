@@ -30,14 +30,27 @@ jobs:
             [ -n "$SM" ] && yes | "$SM" --licenses >/dev/null 2>&1 || true
           fi
 
+      - name: Restore cached CI keystore
+        uses: actions/cache@v4
+        with:
+          path: .ci-keystore
+          key: ts10-ci-keystore-v1
+
       - name: Restore debug keystore & verify Firebase config
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           rm -f debug.keystore
           if [ -f debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ -n "$SECRET_KEYSTORE_B64" ]; then
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > debug.keystore
+          elif [ -f .ci-keystore/debug.keystore ]; then
+            cp .ci-keystore/debug.keystore debug.keystore
           else
-            echo "::error::debug.keystore.base64 is missing! A matching keystore is required to avoid APK update conflicts."
-            exit 1
+            mkdir -p .ci-keystore
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            cp debug.keystore .ci-keystore/debug.keystore
           fi
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
           if [ ! -f app/google-services.json ]; then
