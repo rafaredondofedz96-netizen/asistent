@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -48,6 +49,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -74,8 +76,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
 import coil.compose.AsyncImage
 import com.example.ai.AiViewModel
-import com.example.ai.PhotoRigData
-import com.example.ai.SpriteGenState
+import com.example.ai.VideoGenState
 import com.example.data.VoiceProfileEntity
 import com.example.ui.components.ChromaAvatarHud
 import java.io.File
@@ -97,8 +98,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     val isRecordingSample by viewModel.isRecordingSample.collectAsState()
     val isAnalyzingPhotos by viewModel.isAnalyzingPhotos.collectAsState()
     val analyzedSpecs by viewModel.analyzedSpecs.collectAsState()
-    val spriteGenState by viewModel.spriteGenState.collectAsState()
-    val photoRigData by viewModel.photoRigData.collectAsState()
+    val videoGenState by viewModel.videoGenState.collectAsState()
     val ttsSpeaking by viewModel.isSpeaking.collectAsState()
     val ttsSpeechEnergy by viewModel.speechEnergy.collectAsState()
 
@@ -129,7 +129,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     var fluidity by remember { mutableStateOf(1.15f) }
     var avatarScale by remember { mutableStateOf(1.0f) }
     var chromaColor by remember { mutableStateOf("#00F0D4") }
-    var chromaMode by remember { mutableStateOf("REAL_PHOTO_RIG") }
+    var chromaMode by remember { mutableStateOf("VIDEO_AI_AVATAR") }
     var selectedVoiceName by remember { mutableStateOf("") }
     var selectedPhotoUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var voiceSamplePath by remember { mutableStateOf("") }
@@ -140,7 +140,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             selectedPhotoUris = uris.map { it.toString() }
-            viewModel.analyzePhotosDeeply(selectedPhotoUris, voiceDesc)
+            viewModel.generateVideoAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
         }
     }
 
@@ -157,17 +157,16 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         }
     }
 
-    val generatedPath = photoRigData?.fullCutoutPath
-        ?: (spriteGenState as? SpriteGenState.Success)?.spritePath.orEmpty()
-    val rigJson = remember(photoRigData) { photoRigData?.toJson().orEmpty() }
+    val videoSuccess = videoGenState as? VideoGenState.Success
 
     val previewProfile = VoiceProfileEntity(
         name = profileName.ifBlank { "Vista Previa" },
         pitch = analyzedSpecs?.pitch ?: pitch,
         speed = speed,
         intonation = intonation,
-        generatedSpritePath = generatedPath,
-        rigMetadataJson = rigJson,
+        avatarTalkingVideoPath = videoSuccess?.talkingVideoPath.orEmpty(),
+        avatarIdleVideoPath = videoSuccess?.idleVideoPath.orEmpty(),
+        videoModelUsed = videoSuccess?.modelUsed.orEmpty(),
         buildType = analyzedSpecs?.buildType ?: "AVERAGE",
         hairStyle = analyzedSpecs?.hairStyle ?: "SHORT_SIDE",
         facialHair = analyzedSpecs?.facialHair ?: "NONE",
@@ -194,12 +193,12 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
             .padding(16.dp)
     ) {
         Text(
-            text = "ESTUDIO PROFUNDO DE AVATAR Y VOZ",
+            text = "ESTUDIO DE VÍDEO IA REAL (VEO 3.1)",
             color = CockpitCyan,
             style = MaterialTheme.typography.titleLarge
         )
         Text(
-            text = "Sube una foto de cuerpo entero: la app aísla a esa misma persona real de la foto y anima su cabeza, boca al hablar, parpadeo y brazos gesticulando en croma.",
+            text = "Sube hasta 5 fotos de la persona: Gemini 4 bloquea su identidad visual y Veo 3.1 genera un vídeo IA real hablando, parpadeando y gesticulando sin recortes.",
             color = TextSecondary,
             fontSize = 12.sp
         )
@@ -215,7 +214,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "1. Fotos de Referencia (Cuerpo Entero / Retrato)",
+                    text = "1. Fotos de Referencia para Vídeo IA (hasta 5 fotos)",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
@@ -251,82 +250,45 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                     Button(
                         onClick = {
-                            viewModel.analyzePhotosDeeply(selectedPhotoUris, voiceDesc)
+                            viewModel.generateVideoAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
                         },
                         enabled = selectedPhotoUris.isNotEmpty() && !isAnalyzingPhotos,
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(48.dp)
-                            .testTag("analyze_photos_button")
+                            .testTag("generate_video_avatar_button")
                     ) {
                         if (isAnalyzingPhotos) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CockpitObsidian, strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                            Icon(Icons.Default.Videocam, contentDescription = null)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Animar Foto", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Generar Vídeo IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
 
                 if (selectedPhotoUris.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    val frames = photoRigData?.allFrames().orEmpty()
-                    if (frames.isNotEmpty()) {
-                        Text(
-                            text = "Recortes HD Integrados (${frames.size}/${selectedPhotoUris.size} fotos):",
-                            color = CockpitEmerald,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(frames) { frame ->
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    AsyncImage(
-                                        model = File(frame.cutoutPath),
-                                        contentDescription = "Recorte ${frame.poseCategory}",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .size(64.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0xFF060B12))
-                                            .border(1.5.dp, CockpitEmerald, RoundedCornerShape(12.dp))
-                                    )
-                                    Text(
-                                        text = when (frame.poseCategory) {
-                                            "BASE_FULL" -> "Base"
-                                            "GESTURING" -> "Gesto"
-                                            "PORTRAIT_DETAIL" -> "Rostro"
-                                            else -> "Expres."
-                                        },
-                                        color = TextSecondary,
-                                        fontSize = 9.sp
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(selectedPhotoUris) { uri ->
-                                AsyncImage(
-                                    model = uri,
-                                    contentDescription = "Foto referencia",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .border(1.5.dp, CockpitCyan, RoundedCornerShape(12.dp))
-                                )
-                            }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(selectedPhotoUris) { uri ->
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = "Foto referencia",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.5.dp, CockpitCyan, RoundedCornerShape(12.dp))
+                            )
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Live Full-Body Avatar Preview Box + Deep Gemini 4 Anatomy Readout
+                // Live Video Avatar Preview Box + Veo 3.1 Generation Progress / Error Readout
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0F18)),
                     shape = RoundedCornerShape(14.dp),
@@ -343,7 +305,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     ) {
                         ChromaAvatarHud(
                             profile = previewProfile,
-                            isSpeaking = ttsSpeaking || previewCadenceEnergy > 0.14f,
+                            isSpeaking = ttsSpeaking || (videoSuccess != null && previewCadenceEnergy > 0.14f) || (videoSuccess == null && previewCadenceEnergy > 0.14f),
                             isListening = false,
                             isThinking = isAnalyzingPhotos,
                             speechEnergy = previewCadenceEnergy,
@@ -363,43 +325,60 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Avatar Cuerpo Completo",
+                                text = "Avatar Vídeo IA Real",
                                 color = CockpitCyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            when (val sState = spriteGenState) {
-                                is SpriteGenState.Loading -> {
+                            when (val vState = videoGenState) {
+                                is VideoGenState.Generating -> {
                                     Text(
-                                        text = "Recortando fondo en HD y generando malla corporal con tus ${selectedPhotoUris.size} foto(s)...",
+                                        text = vState.statusMessage,
                                         color = CockpitAmber,
                                         fontSize = 11.sp
                                     )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    LinearProgressIndicator(
+                                        progress = { vState.progress.coerceIn(0.05f, 1f) },
+                                        color = CockpitCyan,
+                                        trackColor = CockpitSurfaceElevated,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                    )
                                 }
-                                is SpriteGenState.Success -> {
-                                    val count = photoRigData?.photosUsedCount ?: 1
-                                    val rigInfo = if (photoRigData?.hasArmRig == true) {
-                                        "$count foto(s) fusionadas: malla orgánica continua de cuerpo, brazos, parpadeo y boca."
+                                is VideoGenState.Success -> {
+                                    val dualLabel = if (vState.idleVideoPath.isNotBlank()) {
+                                        "Doble vídeo HD (habla + escucha)"
                                     } else {
-                                        "$count foto(s) fusionadas con recorte limpio HD y movimiento orgánico."
+                                        "Vídeo HD de gesticulación"
                                     }
                                     Text(
-                                        text = rigInfo,
+                                        text = "$dualLabel generado con ${vState.modelUsed} usando ${vState.photosUsedCount} foto(s).",
                                         color = CockpitEmerald,
                                         fontSize = 11.sp
                                     )
                                 }
-                                is SpriteGenState.Error -> {
+                                is VideoGenState.MissingApiKey -> {
                                     Text(
-                                        text = sState.message,
-                                        color = CockpitAmber,
-                                        fontSize = 10.sp
+                                        text = vState.message,
+                                        color = CockpitCrimson,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
-                                is SpriteGenState.Idle -> {
+                                is VideoGenState.Error -> {
                                     Text(
-                                        text = "Sube hasta 5 fotos (pose normal, sonriendo y gesticulando) para fusionarlas en un avatar vivo.",
+                                        text = vState.message,
+                                        color = CockpitCrimson,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                is VideoGenState.Idle -> {
+                                    Text(
+                                        text = "Sube hasta 5 fotos (cuerpo entero o rostro) y pulsa 'Generar Vídeo IA' para renderizar un MP4 real.",
                                         color = TextSecondary,
                                         fontSize = 11.sp
                                     )
@@ -426,7 +405,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                     .testTag("test_avatar_speech_button")
                             ) {
                                 Text(
-                                    text = if (ttsSpeaking) "Hablando..." else "Probar Voz y Gestos",
+                                    text = if (ttsSpeaking) "Hablando..." else "Probar Voz y Vídeo",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -582,11 +561,11 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Estilo Visual Croma:", color = TextSecondary, fontSize = 12.sp)
+                Text("Estilo Visual del HUD:", color = TextSecondary, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        "REAL_PHOTO_RIG" to "Persona Real Croma",
-                        "SILHOUETTE" to "Silueta Real Croma",
+                        "VIDEO_AI_AVATAR" to "Vídeo IA Real",
+                        "SILHOUETTE" to "Silueta",
                         "NEON_WIRE" to "Neón Wire"
                     ).forEach { (modeKey, label) ->
                         FilterChip(
@@ -698,17 +677,16 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                 .border(2.dp, accentColor, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            val cutoutModel: Any? = remember(profile.rigMetadataJson, profile.generatedSpritePath, profile.photoUris) {
-                                val rigPath = PhotoRigData.fromJson(profile.rigMetadataJson)?.fullCutoutPath
+                            val thumbModel: Any? = remember(profile.generatedSpritePath, profile.photoUris) {
                                 when {
-                                    !rigPath.isNullOrBlank() && File(rigPath).exists() -> File(rigPath)
-                                    profile.generatedSpritePath.isNotBlank() && File(profile.generatedSpritePath).exists() -> File(profile.generatedSpritePath)
+                                    profile.generatedSpritePath.isNotBlank() && File(profile.generatedSpritePath).exists() ->
+                                        File(profile.generatedSpritePath)
                                     else -> profile.photoUriList().firstOrNull()
                                 }
                             }
-                            if (cutoutModel != null) {
+                            if (thumbModel != null) {
                                 AsyncImage(
-                                    model = cutoutModel,
+                                    model = thumbModel,
                                     contentDescription = profile.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -726,8 +704,9 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = "Activo", tint = CockpitEmerald, modifier = Modifier.size(15.dp))
                                 }
                             }
+                            val modeBadge = if (profile.avatarTalkingVideoPath.isNotBlank()) "Vídeo IA (${profile.videoModelUsed.ifBlank { "Veo" }})" else "${profile.buildType} · ${profile.outfitTop}"
                             Text(
-                                text = "${profile.buildType} · ${profile.hairStyle} · ${profile.outfitTop}",
+                                text = modeBadge,
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )

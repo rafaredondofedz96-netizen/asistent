@@ -1,10 +1,8 @@
 package com.example.ui.components
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
+import android.graphics.Matrix
+import android.net.Uri
+import android.view.TextureView
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -15,7 +13,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -28,13 +25,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -43,33 +43,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.toColorInt
-import com.example.ai.PhotoRigData
-import com.example.ai.RigFrameData
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
 import com.example.data.VoiceProfileEntity
-import kotlinx.coroutines.delay
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.hypot
 import kotlin.math.sin
-
-private const val MESH_COLS = 26
-private const val MESH_ROWS = 42
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -87,12 +82,16 @@ fun ChromaAvatarHud(
     modifier: Modifier = Modifier
 ) {
     val chromaHex = profile?.chromaColorHex ?: "#00F0D4"
-    val chromaMode = profile?.chromaMode ?: "REAL_PHOTO_RIG"
+    val chromaMode = profile?.chromaMode ?: "VIDEO_AI_AVATAR"
     val expressiveness = (profile?.expressiveness ?: 1.25f).coerceIn(0.3f, 2.0f)
     val fluidity = (profile?.fluidity ?: 1.15f).coerceIn(0.3f, 2.0f)
     val avatarScale = (profile?.avatarScale ?: 1.0f).coerceIn(0.6f, 1.5f)
-    val spritePath = profile?.generatedSpritePath.orEmpty()
-    val rigJson = profile?.rigMetadataJson.orEmpty()
+    val talkingVideoPath = profile?.avatarTalkingVideoPath.orEmpty()
+    val idleVideoPath = profile?.avatarIdleVideoPath.orEmpty()
+
+    val hasValidVideo = remember(talkingVideoPath) {
+        talkingVideoPath.isNotBlank() && File(talkingVideoPath).exists()
+    }
 
     val baseColor = try {
         Color(chromaHex.toColorInt())
@@ -133,16 +132,6 @@ fun ChromaAvatarHud(
         label = "blink"
     )
 
-    val rigData = remember(rigJson) { PhotoRigData.fromJson(rigJson) }
-
-    val spriteBitmap = remember(spritePath) {
-        if (spritePath.isNotBlank() && File(spritePath).exists()) {
-            BitmapFactory.decodeFile(spritePath)?.asImageBitmap()
-        } else {
-            null
-        }
-    }
-
     val widthDp = (152f * avatarScale).dp
     val heightDp = (224f * avatarScale).dp
 
@@ -155,11 +144,6 @@ fun ChromaAvatarHud(
         },
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "smoothGesture"
-    )
-    val smoothMouthOpen by animateFloatAsState(
-        targetValue = if (isSpeaking) rawSpeakEnergy else 0f,
-        animationSpec = tween(durationMillis = 70, easing = LinearEasing),
-        label = "smoothMouth"
     )
 
     var dragAccumulatorX = 0f
@@ -205,65 +189,20 @@ fun ChromaAvatarHud(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        if (rigData != null && chromaMode != "NEON_WIRE") {
-            RealRiggedPhotoAvatar(
-                rig = rigData,
+        if (hasValidVideo && chromaMode != "NEON_WIRE") {
+            VideoAiAvatarPlayer(
+                talkingVideoPath = talkingVideoPath,
+                idleVideoPath = idleVideoPath,
                 baseColor = baseColor,
                 applySilhouetteTint = chromaMode == "SILHOUETTE",
                 isSpeaking = isSpeaking,
                 isListening = isListening,
-                isThinking = isThinking,
-                mouthEnergy = smoothMouthOpen,
-                gestureEnergy = smoothGestureEnergy,
-                expressiveness = expressiveness,
-                breathPhase = breathPhase,
-                gesturePhase = gesturePhase,
-                blinkValue = blinkValue,
+                speechEnergy = smoothGestureEnergy,
+                fluidity = fluidity,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = 22.dp)
             )
-        } else if (chromaMode == "AI_CHROMA_AVATAR" && spriteBitmap != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 22.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                baseColor.copy(alpha = 0.28f + smoothGestureEnergy * 0.25f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width / 2f, size.height * 0.52f),
-                            radius = size.width * 0.58f
-                        ),
-                        radius = size.width * 0.58f,
-                        center = Offset(size.width / 2f, size.height * 0.52f)
-                    )
-                }
-
-                val bodyTiltDeg = if (isSpeaking) sin(gesturePhase) * 2.4f * expressiveness else sin(breathPhase) * 0.7f
-                val bobPx = if (isSpeaking) -smoothGestureEnergy * 6f * expressiveness else sin(breathPhase) * 2.5f
-                val breatheScaleY = 1f + sin(breathPhase) * 0.014f
-                val breatheScaleX = 1f - sin(breathPhase) * 0.007f
-
-                Image(
-                    bitmap = spriteBitmap,
-                    contentDescription = "Avatar humano cuerpo completo",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            rotationZ = bodyTiltDeg
-                            translationY = bobPx
-                            scaleY = breatheScaleY
-                            scaleX = breatheScaleX
-                        }
-                )
-            }
         } else {
             DeepAnatomicalAvatarCanvas(
                 profile = profile,
@@ -285,8 +224,9 @@ fun ChromaAvatarHud(
 
         val stateLabel = when {
             isSpeaking -> "HABLANDO"
-            isThinking -> "GEMINI 4..."
+            isThinking -> "GENERANDO IA..."
             isListening -> "ESCUCHANDO"
+            hasValidVideo -> profile?.name?.take(12)?.uppercase() ?: "VEO 3.1 HD"
             else -> profile?.name?.take(12)?.uppercase() ?: "TS10 LISTO"
         }
         Text(
@@ -303,414 +243,178 @@ fun ChromaAvatarHud(
     }
 }
 
-private data class DecodedRigFrame(
-    val frame: RigFrameData,
-    val bitmap: Bitmap
-)
-
 @Composable
-private fun RealRiggedPhotoAvatar(
-    rig: PhotoRigData,
+private fun VideoAiAvatarPlayer(
+    talkingVideoPath: String,
+    idleVideoPath: String,
     baseColor: Color,
     applySilhouetteTint: Boolean,
     isSpeaking: Boolean,
     isListening: Boolean,
-    isThinking: Boolean,
-    mouthEnergy: Float,
-    gestureEnergy: Float,
-    expressiveness: Float,
-    breathPhase: Float,
-    gesturePhase: Float,
-    blinkValue: Float,
+    speechEnergy: Float,
+    fluidity: Float,
     modifier: Modifier = Modifier
 ) {
-    val decodedFrames = remember(rig) {
-        rig.allFrames().mapNotNull { frame ->
-            val file = File(frame.cutoutPath)
-            if (file.exists()) {
-                BitmapFactory.decodeFile(frame.cutoutPath)?.let { bmp ->
-                    DecodedRigFrame(frame, bmp)
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val hasIdleClip = remember(idleVideoPath) {
+        idleVideoPath.isNotBlank() && File(idleVideoPath).exists()
+    }
+    val activeVideoPath = if (isSpeaking || !hasIdleClip) talkingVideoPath else idleVideoPath
+
+    var videoW by remember { mutableIntStateOf(0) }
+    var videoH by remember { mutableIntStateOf(0) }
+    var textureRef by remember { mutableStateOf<TextureView?>(null) }
+
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ALL
+            volume = 0f
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoW = videoSize.width
+                videoH = videoSize.height
+                textureRef?.let { applyCenterCropMatrix(it, videoW, videoH) }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (isSpeaking || hasIdleClip) exoPlayer.play()
                 }
-            } else {
-                null
+                else -> Unit
             }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    if (decodedFrames.isEmpty()) return
+    LaunchedEffect(activeVideoPath) {
+        val uri = Uri.fromFile(File(activeVideoPath))
+        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+        exoPlayer.prepare()
+    }
 
-    // Multi-photo expression/pose orchestration across all uploaded photos (up to 5)
-    var cycleStep by remember(decodedFrames.size) { mutableIntStateOf(0) }
-    LaunchedEffect(isSpeaking, decodedFrames.size) {
-        if (decodedFrames.size > 1 && isSpeaking) {
-            while (true) {
-                delay(1250L)
-                cycleStep++
-            }
+    LaunchedEffect(isSpeaking, hasIdleClip, fluidity, speechEnergy) {
+        if (isSpeaking) {
+            val speed = (0.94f + speechEnergy * 0.20f) * fluidity.coerceIn(0.75f, 1.45f)
+            exoPlayer.playbackParameters = PlaybackParameters(speed.coerceIn(0.65f, 1.65f))
+            exoPlayer.playWhenReady = true
+            exoPlayer.play()
+        } else if (hasIdleClip) {
+            exoPlayer.playbackParameters = PlaybackParameters(fluidity.coerceIn(0.80f, 1.15f))
+            exoPlayer.playWhenReady = true
+            exoPlayer.play()
         } else {
-            cycleStep = 0
+            // Only the speaking clip was generated; pause calmly on neutral pose while silent
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
         }
     }
 
-    val altCount = (decodedFrames.size - 1).coerceAtLeast(1)
-    val showAlternate = decodedFrames.size > 1 && isSpeaking && gestureEnergy > 0.45f && (cycleStep % 2 == 1)
-    val altSlot = 1 + ((cycleStep / 2) % altCount)
-
-    val crossfadeBlend by animateFloatAsState(
-        targetValue = if (showAlternate) 1f else 0f,
-        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
-        label = "multiPhotoCrossfade"
-    )
-
-    val baseFrameObj = decodedFrames[0]
-    val altFrameObj = decodedFrames.getOrElse(altSlot) { baseFrameObj }
-
-    val meshVertsBuffer = remember { FloatArray((MESH_COLS + 1) * (MESH_ROWS + 1) * 2) }
-    val drawPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    val shape = RoundedCornerShape(24.dp)
+    val rimAlpha = when {
+        isSpeaking -> (0.55f + speechEnergy * 0.45f).coerceIn(0.55f, 1f)
+        isListening -> 0.65f
+        else -> 0.34f
     }
 
-    Canvas(modifier = modifier) {
-        val cw = size.width
-        val ch = size.height
-
-        // 1. Studio Ground Shadow + Subtle Cockpit Chroma Rim Aura
-        drawOval(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.Black.copy(alpha = 0.62f),
-                    Color.Transparent
-                ),
-                center = Offset(cw * 0.5f, ch * 0.965f),
-                radius = cw * 0.44f
-            ),
-            topLeft = Offset(cw * 0.14f, ch * 0.91f),
-            size = Size(cw * 0.72f, ch * 0.11f)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xFF05070B))
+            .border(
+                width = if (isSpeaking) 2.dp else 1.2.dp,
+                color = baseColor.copy(alpha = rimAlpha),
+                shape = shape
+            )
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    exoPlayer.setVideoTextureView(this)
+                    textureRef = this
+                    addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                        (view as? TextureView)?.let { tv ->
+                            if (videoW > 0 && videoH > 0) {
+                                applyCenterCropMatrix(tv, videoW, videoH)
+                            }
+                        }
+                    }
+                }
+            },
+            update = { tv ->
+                if (videoW > 0 && videoH > 0) {
+                    applyCenterCropMatrix(tv, videoW, videoH)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
         )
 
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    baseColor.copy(alpha = 0.24f + gestureEnergy * 0.24f),
-                    Color.Transparent
-                ),
-                center = Offset(cw * 0.5f, ch * 0.48f),
-                radius = cw * 0.58f
-            ),
-            radius = cw * 0.58f,
-            center = Offset(cw * 0.5f, ch * 0.48f)
+        // Feathered obsidian studio vignette + optional silhouette chroma tint
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0x6605070B),
+                            Color.Transparent,
+                            Color.Transparent,
+                            Color(0xCC05070B)
+                        )
+                    )
+                )
         )
-
-        if (isSpeaking || isListening) {
-            val headAuraY = ch * baseFrameObj.frame.noseNormY.coerceIn(0.10f, 0.34f)
-            drawCircle(
-                color = baseColor.copy(alpha = 0.36f * gestureEnergy),
-                radius = cw * (0.23f + gestureEnergy * 0.11f),
-                center = Offset(cw * 0.5f, headAuraY),
-                style = Stroke(width = 1.6.dp.toPx())
-            )
-        }
-
-        drawPaint.colorFilter = if (applySilhouetteTint) {
-            PorterDuffColorFilter(baseColor.copy(alpha = 0.88f).toArgb(), PorterDuff.Mode.SRC_ATOP)
-        } else {
-            null
-        }
-
-        // 2. Render primary photo with seamless continuous 2D skeletal mesh deformation
-        val baseAlpha = if (altFrameObj !== baseFrameObj) (1f - crossfadeBlend) else 1f
-        if (baseAlpha > 0.02f) {
-            drawDeformedRealPersonFrame(
-                decoded = baseFrameObj,
-                alpha = baseAlpha,
-                isSpeaking = isSpeaking,
-                isListening = isListening,
-                isThinking = isThinking,
-                mouthEnergy = mouthEnergy,
-                gestureEnergy = gestureEnergy,
-                expressiveness = expressiveness,
-                breathPhase = breathPhase,
-                gesturePhase = gesturePhase,
-                blinkValue = blinkValue,
-                verts = meshVertsBuffer,
-                paint = drawPaint
-            )
-        }
-
-        // 3. Smoothly blend alternate photo pose/expression frame if multiple photos were uploaded
-        if (altFrameObj !== baseFrameObj && crossfadeBlend > 0.02f) {
-            drawDeformedRealPersonFrame(
-                decoded = altFrameObj,
-                alpha = crossfadeBlend,
-                isSpeaking = isSpeaking,
-                isListening = isListening,
-                isThinking = isThinking,
-                mouthEnergy = mouthEnergy,
-                gestureEnergy = gestureEnergy,
-                expressiveness = expressiveness,
-                breathPhase = breathPhase,
-                gesturePhase = gesturePhase,
-                blinkValue = blinkValue,
-                verts = meshVertsBuffer,
-                paint = drawPaint
+        if (applySilhouetteTint) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(baseColor.copy(alpha = 0.28f))
             )
         }
     }
 }
 
-private fun DrawScope.drawDeformedRealPersonFrame(
-    decoded: DecodedRigFrame,
-    alpha: Float,
-    isSpeaking: Boolean,
-    isListening: Boolean,
-    isThinking: Boolean,
-    mouthEnergy: Float,
-    gestureEnergy: Float,
-    expressiveness: Float,
-    breathPhase: Float,
-    gesturePhase: Float,
-    blinkValue: Float,
-    verts: FloatArray,
-    paint: Paint
-) {
-    val frame = decoded.frame
-    val bmp = decoded.bitmap
-    val cw = size.width
-    val ch = size.height
+private fun applyCenterCropMatrix(textureView: TextureView, videoWidth: Int, videoHeight: Int) {
+    val viewWidth = textureView.width.toFloat()
+    val viewHeight = textureView.height.toFloat()
+    if (viewWidth <= 0f || viewHeight <= 0f || videoWidth <= 0 || videoHeight <= 0) return
 
-    val aspect = frame.width.toFloat() / frame.height.toFloat()
-    val boxAspect = (cw / ch).coerceAtLeast(0.1f)
-    val drawW: Float
-    val drawH: Float
-    if (aspect > boxAspect) {
-        drawW = cw * 0.94f
-        drawH = drawW / aspect
+    val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
+    val viewAspect = viewWidth / viewHeight
+
+    val scaleX: Float
+    val scaleY: Float
+    if (videoAspect > viewAspect) {
+        scaleX = videoAspect / viewAspect
+        scaleY = 1f
     } else {
-        drawH = ch * 0.96f
-        drawW = drawH * aspect
-    }
-    val offsetX = (cw - drawW) * 0.5f
-    val offsetY = ch - drawH
-
-    val breathSin = sin(breathPhase)
-    val speakAmp = if (isSpeaking) gestureEnergy * expressiveness else 0f
-    val swayBaseX = breathSin * drawW * 0.007f +
-        (if (isSpeaking) sin(gesturePhase * 0.5f) * drawW * 0.018f * speakAmp else 0f)
-    val chestExpand = breathSin * 0.010f
-
-    val headNodRad = when {
-        isSpeaking -> (sin(gesturePhase * 1.15f) * 0.048f + (mouthEnergy - 0.3f) * 0.028f) * expressiveness
-        isThinking -> 0.075f
-        isListening -> -0.025f
-        else -> breathSin * 0.012f
-    }
-    val headDipY = if (isSpeaking) -mouthEnergy * drawH * 0.006f * expressiveness else breathSin * drawH * 0.003f
-
-    // Conversational asymmetric hand/forearm displacement deltas
-    val lHandDx = if (isSpeaking) {
-        drawW * (0.042f * sin(gesturePhase * 0.95f) - 0.018f) * speakAmp
-    } else 0f
-    val lHandDy = if (isSpeaking) {
-        -drawH * (0.048f + 0.036f * cos(gesturePhase * 1.15f)) * speakAmp
-    } else {
-        breathSin * drawH * 0.004f
+        scaleX = 1f
+        scaleY = viewAspect / videoAspect
     }
 
-    val rHandDx = when {
-        isThinking -> -drawW * 0.045f
-        isSpeaking -> drawW * (0.046f * cos(gesturePhase * 0.88f + 0.7f) + 0.018f) * speakAmp
-        else -> 0f
-    }
-    val rHandDy = when {
-        isThinking -> -drawH * 0.075f
-        isSpeaking -> -drawH * (0.052f + 0.038f * sin(gesturePhase * 1.08f + 0.5f)) * speakAmp
-        else -> breathSin * drawH * 0.004f
-    }
-
-    val sSpan = hypot(
-        frame.rightShoulderNormX - frame.leftShoulderNormX,
-        frame.rightShoulderNormY - frame.leftShoulderNormY
-    ).coerceAtLeast(0.16f)
-
-    val mouthOpenPx = if (isSpeaking) {
-        (mouthEnergy * expressiveness * frame.mouthWidthNorm * drawW * 0.42f).coerceIn(0f, drawH * 0.032f)
-    } else 0f
-    val lipWidenPx = if (isSpeaking) {
-        cos(gesturePhase * 2.8f) * mouthEnergy * frame.mouthWidthNorm * drawW * 0.12f
-    } else 0f
-
-    val neckPxX = offsetX + frame.neckPivotNormX * drawW
-    val neckPxY = offsetY + frame.neckPivotNormY * drawH
-    val hipMidY = (frame.leftHipNormY + frame.rightHipNormY) * 0.5f
-
-    fun deformPoint(u: Float, v: Float): Pair<Float, Float> {
-        var px = offsetX + u * drawW
-        var py = offsetY + v * drawH
-
-        // 1. Anchored feet, smooth upper-body weight & ribcage breathing
-        val upperW = smoothstep(0.95f, 0.45f, v)
-        val chestBell = gaussian(v - (frame.leftShoulderNormY + 0.09f), 0.16f)
-        px += swayBaseX * upperW + (u - frame.neckPivotNormX) * drawW * chestExpand * chestBell
-        py -= chestBell * breathSin * drawH * 0.005f
-
-        // 2. Continuous cervical head nod & tilt (smooth falloff across neck/collar -> zero seams)
-        if (frame.hasHeadRig) {
-            val headV = smoothstep(frame.neckPivotNormY + 0.05f, frame.noseNormY, v)
-            val headH = gaussian(u - frame.neckPivotNormX, sSpan * 0.72f)
-            val hw = headV * headH
-            if (hw > 0.001f) {
-                val relX = px - neckPxX
-                val relY = py - neckPxY
-                val rotX = relX * cos(headNodRad) - relY * sin(headNodRad)
-                val rotY = relX * sin(headNodRad) + relY * cos(headNodRad)
-                px += (neckPxX + rotX - px) * hw
-                py += (neckPxY + rotY - py) * hw + headDipY * hw
-            }
-        }
-
-        // 3. Organic lower-lip & chin lip-sync mesh articulation (zero box cutout!)
-        if (frame.hasHeadRig && mouthOpenPx > 0.2f) {
-            val jawCenterX = frame.mouthNormX
-            val jawCenterY = frame.mouthNormY + frame.mouthWidthNorm * 0.28f
-            val rx = (frame.mouthWidthNorm * 1.15f).coerceAtLeast(0.03f)
-            val ry = (frame.mouthWidthNorm * 1.05f).coerceAtLeast(0.03f)
-            if (v >= frame.mouthNormY - frame.mouthWidthNorm * 0.12f) {
-                val dxN = (u - jawCenterX) / rx
-                val dyN = (v - jawCenterY) / ry
-                val jw = exp(-(dxN * dxN + dyN * dyN) * 0.65f)
-                py += jw * mouthOpenPx
-                px += dxN * jw * lipWidenPx
-            }
-        }
-
-        // 4. Continuous arm/forearm/hand skinning (arms bend smoothly from real silhouette with zero cut seams)
-        if (frame.hasArmRig) {
-            // Protect central torso core (chest, shirt center, waist) from arm pulls
-            val torsoCoreDist = abs(u - frame.neckPivotNormX) / (sSpan * 0.36f)
-            val inTorsoY = smoothstep(frame.leftShoulderNormY - 0.04f, frame.leftShoulderNormY + 0.04f, v) *
-                smoothstep(hipMidY + 0.10f, hipMidY - 0.04f, v)
-            val armSafetyMask = 1f - (1f - smoothstep(0.65f, 1.35f, torsoCoreDist)) * inTorsoY
-
-            if (armSafetyMask > 0.01f) {
-                val dLFore = distToSegment(u, v, frame.leftElbowNormX, frame.leftElbowNormY, frame.leftWristNormX, frame.leftWristNormY)
-                val dLUpper = distToSegment(u, v, frame.leftShoulderNormX, frame.leftShoulderNormY, frame.leftElbowNormX, frame.leftElbowNormY)
-                val wL = (smoothFalloff(dLFore, sSpan * 0.36f) + smoothFalloff(dLUpper, sSpan * 0.28f) * 0.42f)
-                    .coerceAtMost(1f) * armSafetyMask
-
-                val dRFore = distToSegment(u, v, frame.rightElbowNormX, frame.rightElbowNormY, frame.rightWristNormX, frame.rightWristNormY)
-                val dRUpper = distToSegment(u, v, frame.rightShoulderNormX, frame.rightShoulderNormY, frame.rightElbowNormX, frame.rightElbowNormY)
-                val wR = (smoothFalloff(dRFore, sSpan * 0.36f) + smoothFalloff(dRUpper, sSpan * 0.28f) * 0.42f)
-                    .coerceAtMost(1f) * armSafetyMask
-
-                px += lHandDx * wL + rHandDx * wR
-                py += lHandDy * wL + rHandDy * wR
-            }
-        }
-
-        return px to py
-    }
-
-    var idx = 0
-    for (row in 0..MESH_ROWS) {
-        val v = row.toFloat() / MESH_ROWS
-        for (col in 0..MESH_COLS) {
-            val u = col.toFloat() / MESH_COLS
-            val (px, py) = deformPoint(u, v)
-            verts[idx++] = px
-            verts[idx++] = py
-        }
-    }
-
-    paint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
-    drawIntoCanvas { canvas ->
-        canvas.nativeCanvas.drawBitmapMesh(
-            bmp,
-            MESH_COLS,
-            MESH_ROWS,
-            verts,
-            0,
-            null,
-            0,
-            paint
-        )
-    }
-
-    // 5. Subtle feathered oral slit & real skin-tone eyelid blink locked to head deformation
-    if (frame.hasHeadRig && alpha > 0.25f) {
-        if (mouthOpenPx > 0.6f) {
-            val (mx, my) = deformPoint(frame.mouthNormX, frame.mouthNormY + frame.mouthWidthNorm * 0.14f)
-            val mw = (frame.mouthWidthNorm * drawW * 0.72f).coerceIn(4f, drawW * 0.22f)
-            val mh = (mouthOpenPx * 0.82f).coerceIn(1.5f, mw * 0.55f)
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xD8200B0D).copy(alpha = (0.72f * mouthEnergy * alpha).coerceIn(0f, 0.78f)),
-                        Color(0x66341418).copy(alpha = 0.30f * mouthEnergy * alpha),
-                        Color.Transparent
-                    ),
-                    center = Offset(mx, my + mh * 0.15f),
-                    radius = mw * 0.55f
-                ),
-                topLeft = Offset(mx - mw * 0.5f, my - mh * 0.35f),
-                size = Size(mw, mh)
-            )
-        }
-
-        val blinkClose = ((0.70f - blinkValue) / 0.66f).coerceIn(0f, 1f)
-        if (blinkClose > 0.05f) {
-            val eyeW = (frame.mouthWidthNorm * drawW * 0.42f).coerceIn(3.5f, drawW * 0.09f)
-            val eyeH = (eyeW * 0.58f * blinkClose).coerceAtLeast(1.5f)
-            val skinCol = Color(frame.eyelidColorArgb).copy(alpha = (0.86f * blinkClose * alpha).coerceIn(0f, 0.92f))
-            val lashCol = Color(0xFF1E1412).copy(alpha = (0.48f * blinkClose * alpha).coerceIn(0f, 0.55f))
-
-            val (lx, ly) = deformPoint(frame.leftEyeNormX, frame.leftEyeNormY)
-            drawOval(color = skinCol, topLeft = Offset(lx - eyeW * 0.5f, ly - eyeH * 0.55f), size = Size(eyeW, eyeH))
-            drawLine(
-                color = lashCol,
-                start = Offset(lx - eyeW * 0.45f, ly + eyeH * 0.25f),
-                end = Offset(lx + eyeW * 0.45f, ly + eyeH * 0.25f),
-                strokeWidth = 1.2f,
-                cap = StrokeCap.Round
-            )
-
-            val (rx, ry) = deformPoint(frame.rightEyeNormX, frame.rightEyeNormY)
-            drawOval(color = skinCol, topLeft = Offset(rx - eyeW * 0.5f, ry - eyeH * 0.55f), size = Size(eyeW, eyeH))
-            drawLine(
-                color = lashCol,
-                start = Offset(rx - eyeW * 0.45f, ry + eyeH * 0.25f),
-                end = Offset(rx + eyeW * 0.45f, ry + eyeH * 0.25f),
-                strokeWidth = 1.2f,
-                cap = StrokeCap.Round
-            )
-        }
-    }
-}
-
-private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
-    val denom = edge1 - edge0
-    if (kotlin.math.abs(denom) < 0.0001f) return if (x >= edge1) 1f else 0f
-    val t = ((x - edge0) / denom).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
-
-private fun gaussian(d: Float, sigma: Float): Float {
-    val n = d / sigma.coerceAtLeast(0.001f)
-    return exp(-(n * n) * 0.5f)
-}
-
-private fun smoothFalloff(dist: Float, radius: Float): Float {
-    if (dist >= radius) return 0f
-    val t = 1f - (dist / radius).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
-
-private fun distToSegment(px: Float, py: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
-    val dx = x2 - x1
-    val dy = y2 - y1
-    val lenSq = dx * dx + dy * dy
-    if (lenSq <= 0.00001f) return hypot(px - x1, py - y1)
-    val t = (((px - x1) * dx + (py - y1) * dy) / lenSq).coerceIn(0f, 1f)
-    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+    val matrix = Matrix()
+    matrix.setScale(scaleX, scaleY, viewWidth * 0.5f, viewHeight * 0.35f)
+    textureView.setTransform(matrix)
 }
 
 @Composable

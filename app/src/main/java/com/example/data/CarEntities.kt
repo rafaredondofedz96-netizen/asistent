@@ -24,8 +24,11 @@ data class VoiceProfileEntity(
     val voiceSamplePath: String = "",
     val sampleDescription: String = "",
     val photoUris: String = "", // Pipe-delimited reference photo URIs
-    val generatedSpritePath: String = "", // Local transparent RGBA PNG generated via chroma keying
-    val rigMetadataJson: String = "", // On-device ML Kit segmented + pose-rigged real person layers
+    val generatedSpritePath: String = "", // Local thumbnail JPEG for saved profile cards
+    val rigMetadataJson: String = "", // Legacy metadata field
+    val avatarTalkingVideoPath: String = "", // Real AI Veo 3.1 MP4 video speaking & gesturing
+    val avatarIdleVideoPath: String = "", // Real AI Veo 3.1 MP4 video attentive listening loop
+    val videoModelUsed: String = "",
     val characterSummary: String = "Silueta humana anatómica equilibrada",
     val buildType: String = "AVERAGE", // SLIM, ATHLETIC, CURVY, BROAD, AVERAGE
     val hairStyle: String = "SHORT_SIDE", // SHORT_SIDE, SPIKY, BUZZ, LONG_STRAIGHT, LONG_WAVY, PONYTAIL, BUN, BOB, AFRO_CURLY, BALD
@@ -39,7 +42,7 @@ data class VoiceProfileEntity(
     val hipRatio: Float = 0.95f,
     val headScale: Float = 1.0f,
     val chromaColorHex: String = "#00F0D4",
-    val chromaMode: String = "REAL_PHOTO_RIG", // REAL_PHOTO_RIG, SILHOUETTE, NEON_WIRE
+    val chromaMode: String = "VIDEO_AI_AVATAR", // VIDEO_AI_AVATAR, SILHOUETTE, NEON_WIRE
     val expressiveness: Float = 1.25f,
     val fluidity: Float = 1.15f,
     val avatarScale: Float = 1.0f,

@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         UserMemoryEntity::class,
         CommandLogEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class CarDatabase : RoomDatabase() {
