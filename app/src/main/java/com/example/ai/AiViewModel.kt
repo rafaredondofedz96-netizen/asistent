@@ -112,6 +112,15 @@ data class AvatarSpecsAnalysis(
     val summary: String = "Avatar de vídeo IA analizado por Gemini 4"
 )
 
+data class VoiceSampleAnalysis(
+    val recommendedGeminiVoice: String = "Aoede",
+    val pitch: Float = 1.0f,
+    val speed: Float = 1.0f,
+    val intonation: Float = 1.15f,
+    val styleDescription: String = "Voz humana natural y expresiva",
+    val summary: String = "Voz analizada por Gemini IA"
+)
+
 class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val database = CarDatabase.getDatabase(application)
@@ -158,6 +167,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     val isSpeaking: StateFlow<Boolean> = speechSynthesizer.isSpeaking
+    val isGeneratingAudio: StateFlow<Boolean> = speechSynthesizer.isGeneratingAudio
+    val audioGenStatus: StateFlow<String> = speechSynthesizer.audioGenStatus
     val speechEnergy: StateFlow<Float> = speechSynthesizer.speechEnergy
     val availableVoices: StateFlow<List<TtsVoiceOption>> = speechSynthesizer.availableVoices
     val isListening: StateFlow<Boolean> = voiceEngine.isListening
@@ -184,6 +195,9 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAnalyzingPhotos = MutableStateFlow(false)
     val isAnalyzingPhotos: StateFlow<Boolean> = _isAnalyzingPhotos.asStateFlow()
 
+    private val _isAnalyzingVoiceSample = MutableStateFlow(false)
+    val isAnalyzingVoiceSample: StateFlow<Boolean> = _isAnalyzingVoiceSample.asStateFlow()
+
     private val _analyzedSpecs = MutableStateFlow<AvatarSpecsAnalysis?>(null)
     val analyzedSpecs: StateFlow<AvatarSpecsAnalysis?> = _analyzedSpecs.asStateFlow()
 
@@ -207,7 +221,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                         pitch = active.pitch,
                         speed = active.speed,
                         intonation = active.intonation,
-                        voiceName = active.voiceName
+                        voiceName = active.voiceName,
+                        voiceStyle = active.sampleDescription
                     )
                 }
             }
@@ -357,6 +372,41 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val fallbackVoiceAudioModel by lazy {
         createVoiceAudioModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+    }
+
+    private val voiceCloneSchema = Schema.obj(
+        properties = mapOf(
+            "recommendedGeminiVoice" to Schema.enumeration(
+                values = listOf("Aoede", "Kore", "Zephyr", "Leda", "Puck", "Charon", "Fenrir", "Orus"),
+                description = "Voz neuronal Gemini más parecida al timbre, género y calidez de la grabación"
+            ),
+            "pitch" to Schema.double(description = "Tono relativo estimado entre 0.75 y 1.35"),
+            "speed" to Schema.double(description = "Velocidad de habla estimada entre 0.85 y 1.25"),
+            "intonation" to Schema.double(description = "Expresividad tonal entre 0.85 y 1.55"),
+            "styleDescription" to Schema.string(description = "Descripción breve en español del timbre, tono, emoción y ritmo para sintetizar audio igual"),
+            "summary" to Schema.string(description = "Resumen de 1 línea en español de la voz capturada")
+        )
+    )
+
+    private fun createVoiceCloneModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = voiceCloneSchema
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryVoiceCloneModel by lazy {
+        createVoiceCloneModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    }
+
+    private val fallbackVoiceCloneModel by lazy {
+        createVoiceCloneModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -523,13 +573,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                     repository.addConversation("model", reply, isOffline = true, intentType = offlineRes.action.name)
                     repository.logCommand(transcript, offlineRes.action.name, true)
                     _uiState.value = UiState.Success(reply)
-                    speechSynthesizer.speak(reply)
+                    speakWithActiveProfileAudio(reply)
                     incrementProfileLearning()
                 } else if (aiReply.isNotBlank()) {
                     repository.addConversation("model", aiReply, isOffline = false, intentType = "GEMINI_4_AUDIO")
                     repository.logCommand(transcript, "GEMINI_4_AUDIO", true)
                     _uiState.value = UiState.Success(aiReply)
-                    speechSynthesizer.speak(aiReply)
+                    speakWithActiveProfileAudio(aiReply)
                     incrementProfileLearning()
                     learnFromInteractionAsync(transcript, aiReply)
                 } else {
@@ -549,11 +599,85 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun recordVoiceCloneSample(onResult: (path: String, status: String) -> Unit) {
+    fun recordVoiceCloneSample(
+        onResult: (path: String, status: String) -> Unit,
+        onAnalysisReady: (VoiceSampleAnalysis) -> Unit = {}
+    ) {
         _lastVoiceStatus.value = "Grabando muestra de voz (4.5s)..."
         voiceEngine.recordVoiceSampleWithAnc(_noiseCancellationEnabled.value) { path, note ->
             _lastVoiceStatus.value = note
             onResult(path, note)
+            if (path.isNotBlank()) {
+                analyzeVoiceSampleWithGemini(path, onResult, onAnalysisReady)
+            }
+        }
+    }
+
+    private fun analyzeVoiceSampleWithGemini(
+        wavPath: String,
+        onStatusUpdate: (path: String, status: String) -> Unit,
+        onAnalysisReady: (VoiceSampleAnalysis) -> Unit
+    ) {
+        viewModelScope.launch {
+            if (!isNetworkAvailable()) {
+                onStatusUpdate(wavPath, "Muestra WAV guardada offline (conéctate para extraer timbre neuronal con Gemini).")
+                return@launch
+            }
+            _isAnalyzingVoiceSample.value = true
+            onStatusUpdate(wavPath, "Analizando timbre vocal con Gemini 4...")
+            try {
+                if (!FirebaseBootstrap.ensureInitialized(appContext)) {
+                    throw IllegalStateException("Firebase no inicializado.")
+                }
+                val wavBytes = withContext(Dispatchers.IO) { File(wavPath).readBytes() }
+                if (wavBytes.size <= 44) {
+                    onStatusUpdate(wavPath, "La grabación está vacía; habla cerca del micrófono.")
+                    return@launch
+                }
+                val prompt = content {
+                    inlineData(wavBytes, "audio/wav")
+                    text(
+                        "Analiza el timbre, género percibido, tono, ritmo y calidez de esta voz humana " +
+                            "para elegir la voz Gemini neuronal más parecida y su descripción de estilo."
+                    )
+                }
+                val jsonString = runWithFallback(primaryVoiceCloneModel, fallbackVoiceCloneModel) { model ->
+                    val buf = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buf.append(chunk.text.orEmpty())
+                    }
+                    buf.toString()
+                }
+                if (jsonString.isNotBlank()) {
+                    val json = JSONObject(jsonString)
+                    val analysis = VoiceSampleAnalysis(
+                        recommendedGeminiVoice = json.optString("recommendedGeminiVoice", "Aoede")
+                            .takeIf { it in CarSpeechSynthesizer.GEMINI_VOICE_IDS } ?: "Aoede",
+                        pitch = json.optDouble("pitch", 1.0).toFloat().coerceIn(0.7f, 1.45f),
+                        speed = json.optDouble("speed", 1.0).toFloat().coerceIn(0.75f, 1.35f),
+                        intonation = json.optDouble("intonation", 1.15).toFloat().coerceIn(0.7f, 1.7f),
+                        styleDescription = json.optString("styleDescription", "Voz humana natural"),
+                        summary = json.optString("summary", "Timbre clonado listo con Gemini")
+                    )
+                    onAnalysisReady(analysis)
+                    onStatusUpdate(wavPath, "✓ ${analysis.summary} (${analysis.recommendedGeminiVoice})")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Voice sample Gemini analysis failed", e)
+                val msg = e.localizedMessage.orEmpty()
+                onStatusUpdate(
+                    wavPath,
+                    if ("403" in msg || "app check" in msg.lowercase()) {
+                        "Muestra guardada, pero falló App Check (403) al analizar voz: $msg"
+                    } else {
+                        "Muestra WAV guardada (${msg.ifBlank { "sin análisis IA" }})"
+                    }
+                )
+            } finally {
+                _isAnalyzingVoiceSample.value = false
+            }
         }
     }
 
@@ -566,9 +690,10 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                     pitch = chosen.pitch,
                     speed = chosen.speed,
                     intonation = chosen.intonation,
-                    voiceName = chosen.voiceName
+                    voiceName = chosen.voiceName,
+                    voiceStyle = chosen.sampleDescription
                 )
-                speechSynthesizer.speak("Perfil ${chosen.name} activado.")
+                speakWithActiveProfileAudio("Perfil ${chosen.name} activado.")
             }
         }
     }
@@ -581,9 +706,44 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         activateProfile(next.id)
     }
 
-    fun previewAvatarSpeech(pitch: Float, speed: Float, intonation: Float, voiceName: String) {
-        speechSynthesizer.applyVoiceSettings(pitch, speed, intonation, voiceName)
-        speechSynthesizer.speak("Hola, soy tu copiloto en la radio TS10. Así gesticulo y hablo contigo en carretera.")
+    fun previewAvatarSpeech(
+        pitch: Float,
+        speed: Float,
+        intonation: Float,
+        voiceName: String,
+        voiceStyle: String = "Voz humana natural y expresiva",
+        sampleText: String = "Hola, soy tu copiloto en la radio TS10. Así suena mi voz neuronal sincronizada contigo en carretera.",
+        onError: ((String) -> Unit)? = null
+    ) {
+        val effectiveVoice = voiceName.ifBlank { "Aoede" }
+        speechSynthesizer.applyVoiceSettings(pitch, speed, intonation, effectiveVoice, voiceStyle)
+        if (effectiveVoice in CarSpeechSynthesizer.GEMINI_VOICE_IDS && isNetworkAvailable()) {
+            speechSynthesizer.speakWithGeminiAudio(
+                text = sampleText,
+                voiceNameOverride = effectiveVoice,
+                voiceStyleOverride = voiceStyle,
+                fallbackToSystemTts = true,
+                onFailureNotice = onError
+            )
+        } else {
+            speechSynthesizer.speak(sampleText)
+        }
+    }
+
+    private fun speakWithActiveProfileAudio(text: String) {
+        val active = activeProfile.value
+        val activeVoice = active?.voiceName?.ifBlank { "Aoede" } ?: "Aoede"
+        val style = active?.sampleDescription ?: "Voz humana cálida y natural"
+        if (activeVoice in CarSpeechSynthesizer.GEMINI_VOICE_IDS && isNetworkAvailable()) {
+            speechSynthesizer.speakWithGeminiAudio(
+                text = text,
+                voiceNameOverride = activeVoice,
+                voiceStyleOverride = style,
+                fallbackToSystemTts = true
+            )
+        } else {
+            speechSynthesizer.speak(text)
+        }
     }
 
     fun updateActiveProfileParams(
@@ -615,7 +775,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 pitch = updated.pitch,
                 speed = updated.speed,
                 intonation = updated.intonation,
-                voiceName = updated.voiceName
+                voiceName = updated.voiceName,
+                voiceStyle = updated.sampleDescription
             )
         }
     }
@@ -803,12 +964,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 framePaths.isNotBlank() -> "AI_MOTION_AVATAR"
                 else -> chromaMode
             }
+            val resolvedVoiceName = voiceName.ifBlank { "Aoede" }
             val entity = VoiceProfileEntity(
                 name = name.ifBlank { "Avatar IA Real" },
                 pitch = pitch,
                 speed = speed,
                 intonation = intonation,
-                voiceName = voiceName,
+                voiceName = resolvedVoiceName,
                 voiceSamplePath = voiceSamplePath,
                 sampleDescription = sampleDescription.ifBlank { "Voz humana adaptativa con autoaprendizaje" },
                 photoUris = photoUris.joinToString("|"),
@@ -846,8 +1008,14 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             _analyzedSpecs.value = null
             _localThumbPath.value = ""
             _avatarGenState.value = AvatarGenState.Idle
-            speechSynthesizer.applyVoiceSettings(pitch, speed, intonation, voiceName)
-            speechSynthesizer.speak("Avatar y voz ${entity.name} guardados y activados.")
+            speechSynthesizer.applyVoiceSettings(
+                pitch = pitch,
+                speed = speed,
+                intonation = intonation,
+                voiceName = resolvedVoiceName,
+                voiceStyle = entity.sampleDescription
+            )
+            speakWithActiveProfileAudio("Avatar y voz ${entity.name} guardados y activados.")
         }
     }
 
@@ -869,7 +1037,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 repository.addConversation("model", reply, isOffline = true, intentType = offlineRes.action.name)
                 repository.logCommand(userInput, offlineRes.action.name, true)
                 _uiState.value = UiState.Success(reply)
-                speechSynthesizer.speak(reply)
+                speakWithActiveProfileAudio(reply)
                 incrementProfileLearning()
                 return@launch
             }
@@ -905,6 +1073,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                     "Sin recuerdos previos todavía."
                 }
                 val profile = activeProfile.value
+                val useNeuralAudio = (profile?.voiceName?.ifBlank { "Aoede" } ?: "Aoede") in CarSpeechSynthesizer.GEMINI_VOICE_IDS
                 val personaContext = if (profile != null) {
                     "Perfil activo: '${profile.name}'. Estilo vocal: ${profile.sampleDescription}. Nivel de aprendizaje: ${profile.learningScore.toInt()}%."
                 } else ""
@@ -922,12 +1091,14 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                             val currentText = accumulatedText.toString()
                             _uiState.value = UiState.Streaming(currentText)
 
-                            val unqueued = currentText.substring(spokenPrefixLen)
-                            val sentenceEnd = unqueued.lastIndexOfAny(charArrayOf('.', '!', '?'))
-                            if (sentenceEnd >= 12) {
-                                val sentence = unqueued.substring(0, sentenceEnd + 1)
-                                speechSynthesizer.speak(sentence, flushQueue = spokenPrefixLen == 0)
-                                spokenPrefixLen += sentenceEnd + 1
+                            if (!useNeuralAudio) {
+                                val unqueued = currentText.substring(spokenPrefixLen)
+                                val sentenceEnd = unqueued.lastIndexOfAny(charArrayOf('.', '!', '?'))
+                                if (sentenceEnd >= 12) {
+                                    val sentence = unqueued.substring(0, sentenceEnd + 1)
+                                    speechSynthesizer.speak(sentence, flushQueue = spokenPrefixLen == 0)
+                                    spokenPrefixLen += sentenceEnd + 1
+                                }
                             }
                         }
                     }
@@ -935,9 +1106,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (fullText.isNotBlank()) {
-                    val remaining = fullText.substring(spokenPrefixLen).trim()
-                    if (remaining.isNotEmpty()) {
-                        speechSynthesizer.speak(remaining, flushQueue = spokenPrefixLen == 0)
+                    if (useNeuralAudio) {
+                        speakWithActiveProfileAudio(fullText)
+                    } else {
+                        val remaining = fullText.substring(spokenPrefixLen).trim()
+                        if (remaining.isNotEmpty()) {
+                            speechSynthesizer.speak(remaining, flushQueue = spokenPrefixLen == 0)
+                        }
                     }
                     repository.addConversation("model", fullText, isOffline = false, intentType = "GEMINI_4_AI")
                     repository.logCommand(userInput, "GEMINI_4_AI", true)

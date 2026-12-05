@@ -4,11 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ai.AiViewModel
@@ -103,12 +106,20 @@ fun SettingsScreen(viewModel: AiViewModel) {
                     onClick = { viewModel.systemController.openDefaultAssistantSettings() },
                     colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("set_default_assistant_button")
                 ) {
-                    Text("Fijar como Asistente Predeterminado TS10", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = "Fijar como Asistente Predeterminado TS10",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -187,23 +198,39 @@ fun SettingsScreen(viewModel: AiViewModel) {
                         onClick = { viewModel.clearConversationHistory() },
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitSurfaceElevated),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("clear_history_button")
                     ) {
-                        Text("Borrar Charlas", color = Color.White, fontSize = 12.sp)
+                        Text(
+                            text = "Borrar Charlas",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Button(
                         onClick = { viewModel.clearAllMemories() },
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitCrimson.copy(alpha = 0.2f)),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("clear_memories_button")
                     ) {
-                        Text("Borrar Memoria IA", color = CockpitCrimson, fontSize = 12.sp)
+                        Text(
+                            text = "Borrar Memoria IA",
+                            color = CockpitCrimson,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

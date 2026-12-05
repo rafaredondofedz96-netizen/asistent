@@ -18,11 +18,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -90,16 +95,20 @@ import com.example.ui.theme.CockpitSurface
 import com.example.ui.theme.CockpitSurfaceElevated
 import com.example.ui.theme.TextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceProfileScreen(viewModel: AiViewModel) {
     val context = LocalContext.current
     val voiceProfiles by viewModel.voiceProfiles.collectAsState()
     val availableVoices by viewModel.availableVoices.collectAsState()
     val isRecordingSample by viewModel.isRecordingSample.collectAsState()
+    val isAnalyzingVoiceSample by viewModel.isAnalyzingVoiceSample.collectAsState()
     val isAnalyzingPhotos by viewModel.isAnalyzingPhotos.collectAsState()
     val analyzedSpecs by viewModel.analyzedSpecs.collectAsState()
     val avatarGenState by viewModel.avatarGenState.collectAsState()
     val ttsSpeaking by viewModel.isSpeaking.collectAsState()
+    val isGeneratingAudio by viewModel.isGeneratingAudio.collectAsState()
+    val audioGenStatus by viewModel.audioGenStatus.collectAsState()
     val ttsSpeechEnergy by viewModel.speechEnergy.collectAsState()
 
     val previewTransition = rememberInfiniteTransition(label = "studioPreviewSpeech")
@@ -130,10 +139,11 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
     var avatarScale by remember { mutableStateOf(1.0f) }
     var chromaColor by remember { mutableStateOf("#00F0D4") }
     var chromaMode by remember { mutableStateOf("AI_MOTION_AVATAR") }
-    var selectedVoiceName by remember { mutableStateOf("") }
+    var selectedVoiceName by remember { mutableStateOf("Aoede") }
     var selectedPhotoUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var voiceSamplePath by remember { mutableStateOf("") }
     var sampleStatus by remember { mutableStateOf("Sin muestra grabada aún") }
+    var audioErrorNotice by remember { mutableStateOf("") }
 
     val multiPhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
@@ -161,10 +171,20 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            viewModel.recordVoiceCloneSample { path, status ->
-                voiceSamplePath = path
-                sampleStatus = status
-            }
+            viewModel.recordVoiceCloneSample(
+                onResult = { path, status ->
+                    voiceSamplePath = path
+                    sampleStatus = status
+                },
+                onAnalysisReady = { analysis ->
+                    selectedVoiceName = analysis.recommendedGeminiVoice
+                    pitch = analysis.pitch
+                    speed = analysis.speed
+                    intonation = analysis.intonation
+                    voiceDesc = analysis.styleDescription
+                    audioErrorNotice = ""
+                }
+            )
         } else {
             sampleStatus = "Se necesita permiso de micrófono para clonar voz."
         }
@@ -246,17 +266,26 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitSurfaceElevated),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .weight(0.95f)
+                            .heightIn(min = 48.dp)
                             .testTag("pick_avatar_photos_button")
                     ) {
-                        Icon(Icons.Default.Image, contentDescription = null, tint = CockpitCyan)
+                        Icon(
+                            Icons.Default.Image,
+                            contentDescription = null,
+                            tint = CockpitCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (selectedPhotoUris.isEmpty()) "Elegir Fotos" else "${selectedPhotoUris.size} Foto(s)",
                             color = Color.White,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -267,16 +296,29 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                         enabled = selectedPhotoUris.isNotEmpty() && !isAnalyzingPhotos,
                         colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .height(48.dp)
+                            .weight(1.25f)
+                            .heightIn(min = 48.dp)
                             .testTag("generate_video_avatar_button")
                     ) {
                         if (isAnalyzingPhotos) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CockpitObsidian, strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.Videocam, contentDescription = null)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Generar Avatar IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Icon(
+                                Icons.Default.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Generar Avatar IA",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -355,11 +397,14 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                             speechEnergy = previewCadenceEnergy,
                             micLevel = 0f,
                             onTap = {
+                                audioErrorNotice = ""
                                 viewModel.previewAvatarSpeech(
                                     pitch = analyzedSpecs?.pitch ?: pitch,
                                     speed = speed,
                                     intonation = intonation,
-                                    voiceName = selectedVoiceName
+                                    voiceName = selectedVoiceName,
+                                    voiceStyle = voiceDesc,
+                                    onError = { audioErrorNotice = it }
                                 )
                             },
                             onLongPress = {},
@@ -419,26 +464,68 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = {
+                                    audioErrorNotice = ""
                                     viewModel.previewAvatarSpeech(
                                         pitch = analyzedSpecs?.pitch ?: pitch,
                                         speed = speed,
                                         intonation = intonation,
-                                        voiceName = selectedVoiceName
+                                        voiceName = selectedVoiceName,
+                                        voiceStyle = voiceDesc,
+                                        onError = { audioErrorNotice = it }
                                     )
                                 },
+                                enabled = !isGeneratingAudio,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = CockpitSurfaceElevated,
                                     contentColor = CockpitCyan
                                 ),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("test_avatar_speech_button")
                             ) {
+                                if (isGeneratingAudio) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = CockpitCyan,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Generando audio...",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (ttsSpeaking) "Hablando..." else "Probar Voz IA",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (audioErrorNotice.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (ttsSpeaking) "Hablando..." else "Probar Voz y Vídeo",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = audioErrorNotice,
+                                    color = CockpitCrimson,
+                                    fontSize = 10.sp
+                                )
+                            } else if (audioGenStatus.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = audioGenStatus,
+                                    color = CockpitEmerald,
+                                    fontSize = 10.sp
                                 )
                             }
 
@@ -481,34 +568,103 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                             Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
                         if (hasMic) {
-                            viewModel.recordVoiceCloneSample { path, status ->
-                                voiceSamplePath = path
-                                sampleStatus = status
-                            }
+                            viewModel.recordVoiceCloneSample(
+                                onResult = { path, status ->
+                                    voiceSamplePath = path
+                                    sampleStatus = status
+                                },
+                                onAnalysisReady = { analysis ->
+                                    selectedVoiceName = analysis.recommendedGeminiVoice
+                                    pitch = analysis.pitch
+                                    speed = analysis.speed
+                                    intonation = analysis.intonation
+                                    voiceDesc = analysis.styleDescription
+                                    audioErrorNotice = ""
+                                }
+                            )
                         } else {
                             recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
-                    enabled = !isRecordingSample,
+                    enabled = !isRecordingSample && !isAnalyzingVoiceSample,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isRecordingSample) CockpitCrimson else CockpitSurfaceElevated
                     ),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("record_voice_sample_button")
                 ) {
-                    Icon(Icons.Default.Mic, contentDescription = null, tint = CockpitCyan)
+                    if (isAnalyzingVoiceSample) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CockpitCyan, strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Analizando voz con Gemini IA...",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = CockpitCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isRecordingSample) "Grabando muestra (4.5s)..." else "Grabar Muestra Vocal (con ANC)",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = sampleStatus,
+                    color = if ("403" in sampleStatus || "error" in sampleStatus.lowercase() || "no se pudo" in sampleStatus.lowercase()) CockpitCrimson else CockpitEmerald,
+                    fontSize = 11.sp
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        audioErrorNotice = ""
+                        viewModel.previewAvatarSpeech(
+                            pitch = pitch,
+                            speed = speed,
+                            intonation = intonation,
+                            voiceName = selectedVoiceName,
+                            voiceStyle = voiceDesc,
+                            sampleText = "Hola, esta es una prueba de audio generada con Gemini usando la voz y el estilo vocal seleccionados para tu copiloto.",
+                            onError = { audioErrorNotice = it }
+                        )
+                    },
+                    enabled = !isGeneratingAudio && !isRecordingSample,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CockpitCyan.copy(alpha = 0.16f),
+                        contentColor = CockpitCyan
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("generate_voice_audio_button")
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isRecordingSample) "Grabando muestra (4.5s)..." else "Grabar Muestra Vocal (con ANC)",
-                        color = Color.White,
-                        fontSize = 12.sp
+                        text = if (isGeneratingAudio) "Sintetizando audio con Gemini..." else "Generar Audio con esta Voz IA",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(text = sampleStatus, color = CockpitEmerald, fontSize = 11.sp)
 
                 if (availableVoices.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -532,7 +688,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                 OutlinedTextField(
                     value = profileName,
                     onValueChange = { profileName = it },
-                    placeholder = { Text("Nombre del perfil (ej: Copiloto Laura)", color = TextSecondary) },
+                    placeholder = { Text("Ej: Copiloto Laura", color = TextSecondary) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = CockpitCyan,
                         unfocusedBorderColor = CockpitBorder,
@@ -593,7 +749,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("Estilo Visual del HUD:", color = TextSecondary, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         "AI_MOTION_AVATAR" to "Avatar IA Real",
                         "SILHOUETTE" to "Silueta",
@@ -654,15 +810,19 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     enabled = !isAnalyzingPhotos,
                     colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("save_activate_profile_button")
                 ) {
                     Text(
-                        text = if (isAnalyzingPhotos) "Generando Avatar IA..." else "Guardar y Activar Perfil al Instante",
+                        text = if (isAnalyzingPhotos) "Generando Avatar IA..." else "Guardar y Activar Perfil",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

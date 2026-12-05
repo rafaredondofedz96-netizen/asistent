@@ -30,29 +30,23 @@ jobs:
             [ -n "$SM" ] && yes | "$SM" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Restore cached CI keystore
+      - name: Restore cached CI release keystore
         uses: actions/cache@v4
         with:
           path: .ci-keystore
-          key: ts10-ci-keystore-v1
+          key: ts10-ci-release-keystore-v1
 
-      - name: Restore debug keystore & verify Firebase config
+      - name: Prepare release upload keystore & verify Firebase config
         env:
-          SECRET_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          rm -f debug.keystore
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          elif [ -n "$SECRET_KEYSTORE_B64" ]; then
-            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > debug.keystore
-          elif [ -f .ci-keystore/debug.keystore ]; then
-            cp .ci-keystore/debug.keystore debug.keystore
-          else
-            mkdir -p .ci-keystore
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            cp debug.keystore .ci-keystore/debug.keystore
+          mkdir -p .ci-keystore
+          if [ -n "$RELEASE_KEYSTORE_B64" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > .ci-keystore/my-upload-key.jks
+          elif [ ! -f .ci-keystore/my-upload-key.jks ]; then
+            keytool -genkey -v -keystore .ci-keystore/my-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=TS10 Car Gemini,O=TS10,C=ES"
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          keytool -list -keystore .ci-keystore/my-upload-key.jks -storepass android -alias upload >/dev/null
           if [ ! -f app/google-services.json ]; then
             echo "::warning::app/google-services.json not found in repo; fallback Firebase XML config will initialize FirebaseApp."
           fi
@@ -60,15 +54,18 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Versioned APK
+      - name: Build Versioned Release APK
         env:
           GH_RUN_NUM: ${{ github.run_number }}
           APP_VERSION_NAME: "1.0.${{ github.run_number }}"
+          KEYSTORE_PATH: ${{ github.workspace }}/.ci-keystore/my-upload-key.jks
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
         run: |
-          export APP_VERSION_CODE=$((100 + GH_RUN_NUM))
+          export APP_VERSION_CODE=$((200 + GH_RUN_NUM))
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk "TS10-Gemini-v1.0.${{ github.run_number }}.apk"
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "TS10-Gemini-v1.0.${{ github.run_number }}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -85,5 +82,5 @@ jobs:
           APK_FILE="TS10-Gemini-${TAG}.apk"
           gh release create "$TAG" "$APK_FILE" \
             --title "TS10 Car Gemini ${TAG}" \
-            --notes "Nueva compilación automática (Build #${{ github.run_number }}). Descarga directamente el archivo ${APK_FILE} para instalarlo en tu radio TS10." \
+            --notes "Compilación Release oficial (Build #${{ github.run_number }}) con Firebase App Check reCAPTCHA activo. Si tenías una versión Debug anterior instalada, desinstálala una vez antes de instalar ${APK_FILE}." \
             || gh release upload "$TAG" "$APK_FILE" --clobber

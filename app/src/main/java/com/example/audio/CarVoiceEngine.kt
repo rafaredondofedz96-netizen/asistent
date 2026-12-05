@@ -549,7 +549,8 @@ class CarVoiceEngine(private val context: Context) {
 
             var suppressor: NoiseSuppressor? = null
             var echoCanceler: AcousticEchoCanceler? = null
-            val outFile = File(context.filesDir, "voice_sample_${System.currentTimeMillis()}.pcm")
+            val outFile = File(context.filesDir, "voice_sample_${System.currentTimeMillis()}.wav")
+            val pcmOut = ByteArrayOutputStream()
 
             try {
                 val sessionId = audioRecord.audioSessionId
@@ -566,33 +567,35 @@ class CarVoiceEngine(private val context: Context) {
                 var totalPeak = 0f
                 var chunks = 0
 
-                FileOutputStream(outFile).use { fos ->
-                    while (isActive && (System.currentTimeMillis() - startTime) < durationMs) {
-                        val read = audioRecord.read(buffer, 0, buffer.size)
-                        if (read > 0) {
-                            var sumSq = 0.0
-                            val bytes = ByteArray(read * 2)
-                            for (i in 0 until read) {
-                                var sample = buffer[i].toInt()
-                                if (enableAnc && abs(sample) < 380) {
-                                    sample = 0
-                                }
-                                sumSq += (sample * sample).toDouble()
-                                bytes[i * 2] = (sample and 0xff).toByte()
-                                bytes[i * 2 + 1] = ((sample shr 8) and 0xff).toByte()
+                while (isActive && (System.currentTimeMillis() - startTime) < durationMs) {
+                    val read = audioRecord.read(buffer, 0, buffer.size)
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        val bytes = ByteArray(read * 2)
+                        for (i in 0 until read) {
+                            var sample = buffer[i].toInt()
+                            if (enableAnc && abs(sample) < 380) {
+                                sample = 0
                             }
-                            fos.write(bytes)
-                            val rms = sqrt(sumSq / read).toFloat() / 16000f
-                            totalPeak += rms
-                            chunks++
-                            _micLevel.value = rms.coerceIn(0f, 1f)
+                            sumSq += (sample * sample).toDouble()
+                            bytes[i * 2] = (sample and 0xff).toByte()
+                            bytes[i * 2 + 1] = ((sample shr 8) and 0xff).toByte()
                         }
+                        pcmOut.write(bytes)
+                        val rms = sqrt(sumSq / read).toFloat() / 16000f
+                        totalPeak += rms
+                        chunks++
+                        _micLevel.value = rms.coerceIn(0f, 1f)
                     }
                 }
 
+                val pcmBytes = pcmOut.toByteArray()
+                val wavBytes = encodePcm16ToWav(pcmBytes, sampleRate = sampleRate, channels = 1)
+                FileOutputStream(outFile).use { fos -> fos.write(wavBytes) }
+
                 val avgLevel = if (chunks > 0) totalPeak / chunks else 0f
-                val ancLabel = if (suppressor?.enabled == true) "ANC Hardware activo" else "Filtro espectral digital"
-                val quality = "Muestra capturada ($ancLabel · nivel ${(avgLevel * 100).toInt()}%)"
+                val ancLabel = if (suppressor?.enabled == true) "ANC Hardware" else "Filtro digital"
+                val quality = "Muestra WAV lista ($ancLabel · nivel ${(avgLevel * 100).toInt()}%)"
                 scope.launch(Dispatchers.Main) {
                     _micLevel.value = 0f
                     _isRecordingSample.value = false
