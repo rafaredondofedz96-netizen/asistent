@@ -91,6 +91,7 @@ fun DashboardScreen(viewModel: AiViewModel) {
     val noiseCancellation by viewModel.noiseCancellationEnabled.collectAsState()
     val isSpeaking by viewModel.isSpeaking.collectAsState()
     val isListening by viewModel.isListening.collectAsState()
+    val isDirectAudioMode by viewModel.isDirectAudioMode.collectAsState()
     val speechEnergy by viewModel.speechEnergy.collectAsState()
     val micLevel by viewModel.micLevel.collectAsState()
     val lastVoiceStatus by viewModel.lastVoiceStatus.collectAsState()
@@ -103,6 +104,8 @@ fun DashboardScreen(viewModel: AiViewModel) {
     ) { granted ->
         if (granted) {
             viewModel.startVoiceListening()
+        } else {
+            viewModel.reportVoiceStatus("Permiso de micrófono denegado en la radio.")
         }
     }
 
@@ -518,7 +521,11 @@ fun DashboardScreen(viewModel: AiViewModel) {
                 ) {
                     Icon(
                         imageVector = if (isListening) Icons.Default.MicOff else Icons.Default.Mic,
-                        contentDescription = if (isListening) "Detener escucha" else "Hablar por voz"
+                        contentDescription = when {
+                            isListening && isDirectAudioMode -> "Enviar audio grabado"
+                            isListening -> "Detener escucha"
+                            else -> "Hablar por voz"
+                        }
                     )
                 }
 

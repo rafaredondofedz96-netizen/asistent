@@ -161,6 +161,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     val speechEnergy: StateFlow<Float> = speechSynthesizer.speechEnergy
     val availableVoices: StateFlow<List<TtsVoiceOption>> = speechSynthesizer.availableVoices
     val isListening: StateFlow<Boolean> = voiceEngine.isListening
+    val isDirectAudioMode: StateFlow<Boolean> = voiceEngine.isDirectAudioMode
     val micLevel: StateFlow<Float> = voiceEngine.micLevel
     val isRecordingSample: StateFlow<Boolean> = voiceEngine.isRecordingSample
     val hardwareAncAvailable: StateFlow<Boolean> = voiceEngine.hardwareAncAvailable
@@ -170,6 +171,9 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _preferOfflineVoice = MutableStateFlow(false)
     val preferOfflineVoice: StateFlow<Boolean> = _preferOfflineVoice.asStateFlow()
+
+    private val _preferDirectMic = MutableStateFlow(false)
+    val preferDirectMic: StateFlow<Boolean> = _preferDirectMic.asStateFlow()
 
     private val _handsFreeAutoLoop = MutableStateFlow(true)
     val handsFreeAutoLoop: StateFlow<Boolean> = _handsFreeAutoLoop.asStateFlow()
@@ -193,6 +197,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     val lastVoiceStatus: StateFlow<String> = _lastVoiceStatus.asStateFlow()
 
     init {
+        FirebaseBootstrap.ensureInitialized(appContext)
         viewModelScope.launch {
             repository.ensureSeedProfiles()
             voiceProfiles.collect { list ->
@@ -320,6 +325,40 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private val voiceAudioSchema = Schema.obj(
+        properties = mapOf(
+            "transcript" to Schema.string(description = "Transcripción literal exacta en español de lo que dijo el conductor, o cadena vacía si no hubo habla inteligible"),
+            "reply" to Schema.string(description = "Respuesta natural y breve en español del copiloto TS10 Gemini (máx 2 frases)")
+        )
+    )
+
+    private fun createVoiceAudioModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = voiceAudioSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = content {
+                text(
+                    "Eres TS10 Gemini, copiloto de voz en un coche Android TS10. Escucha el audio en español del conductor, " +
+                        "transcríbelo con precisión en 'transcript' y responde de forma cálida y directa en 'reply'."
+                )
+            }
+        )
+
+    private val primaryVoiceAudioModel by lazy {
+        createVoiceAudioModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    }
+
+    private val fallbackVoiceAudioModel by lazy {
+        createVoiceAudioModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -365,6 +404,10 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         _preferOfflineVoice.value = !_preferOfflineVoice.value
     }
 
+    fun togglePreferDirectMic() {
+        _preferDirectMic.value = !_preferDirectMic.value
+    }
+
     fun toggleHandsFreeAutoLoop() {
         _handsFreeAutoLoop.value = !_handsFreeAutoLoop.value
     }
@@ -373,20 +416,32 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         _keepScreenOn.value = !_keepScreenOn.value
     }
 
+    fun reportVoiceStatus(status: String) {
+        _lastVoiceStatus.value = status
+    }
+
     fun startVoiceListening() {
         speechSynthesizer.stop()
         _lastVoiceStatus.value = if (_noiseCancellationEnabled.value) {
-            "Escuchando con filtro ANC de cabina..."
+            "Activando micrófono con filtro ANC de cabina..."
         } else {
-            "Escuchando micrófono..."
+            "Activando micrófono de cabina..."
         }
         val offline = _preferOfflineVoice.value || !isNetworkAvailable()
-        voiceEngine.startSpeechRecognition(
+        voiceEngine.startVoiceCapture(
             preferOffline = offline,
+            preferDirectMic = _preferDirectMic.value,
             noiseGateEnabled = _noiseCancellationEnabled.value,
-            onResult = { spoken ->
+            onStatusUpdate = { status ->
+                _lastVoiceStatus.value = status
+            },
+            onTextResult = { spoken ->
                 _lastVoiceStatus.value = "Detectado: \"$spoken\""
                 sendCommand(spoken)
+            },
+            onAudioCaptured = { wavBytes ->
+                _lastVoiceStatus.value = "Procesando audio de cabina con Gemini..."
+                sendVoiceAudioCommand(wavBytes)
             },
             onError = { err ->
                 _lastVoiceStatus.value = err
@@ -395,8 +450,103 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopVoiceListening() {
-        voiceEngine.stopSpeechRecognition()
-        _lastVoiceStatus.value = "Micrófono en espera"
+        val wasDirect = voiceEngine.isDirectAudioMode.value
+        voiceEngine.submitOrStopVoiceCapture()
+        _lastVoiceStatus.value = if (wasDirect) {
+            "Enviando audio capturado a Gemini..."
+        } else {
+            "Micrófono en espera"
+        }
+    }
+
+    fun sendVoiceAudioCommand(wavBytes: ByteArray) {
+        if (wavBytes.size <= 44) {
+            _lastVoiceStatus.value = "Audio vacío; vuelve a pulsar el micrófono."
+            return
+        }
+        viewModelScope.launch {
+            if (!isNetworkAvailable()) {
+                _lastVoiceStatus.value = "Sin conexión de red para procesar audio directo."
+                _uiState.value = UiState.Error("Necesitas datos o Wi-Fi en la radio para transcribir audio directo.")
+                return@launch
+            }
+            if (!FirebaseBootstrap.ensureInitialized(appContext)) {
+                _uiState.value = UiState.Error("Firebase no inicializado en el proceso actual.")
+                return@launch
+            }
+
+            _uiState.value = UiState.Loading
+            try {
+                val memList = repository.getTopMemoriesOnce()
+                val memoryContext = if (memList.isNotEmpty()) {
+                    "Memoria del conductor: " + memList.joinToString("; ") { "${it.memoryKey}: ${it.memoryValue}" }
+                } else ""
+
+                val audioPrompt = content {
+                    inlineData(wavBytes, "audio/wav")
+                    text(
+                        "Transcribe exactamente lo que dice el conductor en 'transcript' (si es ruido sin palabras, déjalo vacío) " +
+                            "y genera una respuesta breve y útil en 'reply'. $memoryContext"
+                    )
+                }
+
+                val jsonString = runWithFallback(primaryVoiceAudioModel, fallbackVoiceAudioModel) { model ->
+                    val buf = StringBuilder()
+                    model.generateContentStream(audioPrompt).collect { chunk ->
+                        buf.append(chunk.text.orEmpty())
+                    }
+                    buf.toString()
+                }
+
+                if (jsonString.isBlank()) {
+                    _lastVoiceStatus.value = "Sin respuesta del audio."
+                    _uiState.value = UiState.Error("No se obtuvo transcripción del audio.")
+                    return@launch
+                }
+
+                val json = JSONObject(jsonString)
+                val transcript = json.optString("transcript", "").trim()
+                val aiReply = json.optString("reply", "").trim()
+
+                if (transcript.isBlank()) {
+                    _lastVoiceStatus.value = "No se entendió voz clara; acércate al micrófono."
+                    _uiState.value = UiState.Idle
+                    return@launch
+                }
+
+                _lastVoiceStatus.value = "Detectado: \"$transcript\""
+                repository.addConversation("user", transcript, isOffline = false)
+
+                val offlineRes = voiceEngine.processOfflineCommand(transcript)
+                if (offlineRes.matched) {
+                    val reply = executeOfflineAction(offlineRes.action, offlineRes.argument, offlineRes.responseText)
+                    repository.addConversation("model", reply, isOffline = true, intentType = offlineRes.action.name)
+                    repository.logCommand(transcript, offlineRes.action.name, true)
+                    _uiState.value = UiState.Success(reply)
+                    speechSynthesizer.speak(reply)
+                    incrementProfileLearning()
+                } else if (aiReply.isNotBlank()) {
+                    repository.addConversation("model", aiReply, isOffline = false, intentType = "GEMINI_4_AUDIO")
+                    repository.logCommand(transcript, "GEMINI_4_AUDIO", true)
+                    _uiState.value = UiState.Success(aiReply)
+                    speechSynthesizer.speak(aiReply)
+                    incrementProfileLearning()
+                    learnFromInteractionAsync(transcript, aiReply)
+                } else {
+                    sendCommand(transcript)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Audio command timed out", e)
+                _lastVoiceStatus.value = "Tiempo agotado al procesar audio."
+                _uiState.value = UiState.Error("Tiempo de espera agotado enviando audio a Gemini.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio command failed", e)
+                _lastVoiceStatus.value = "Error procesando audio."
+                _uiState.value = UiState.Error(e.localizedMessage ?: "No se pudo procesar el audio.")
+            }
+        }
     }
 
     fun recordVoiceCloneSample(onResult: (path: String, status: String) -> Unit) {
@@ -489,6 +639,12 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 progress = 0.06f
             )
             try {
+                if (!FirebaseBootstrap.ensureInitialized(appContext)) {
+                    _avatarGenState.value = AvatarGenState.Error(
+                        "No se pudo inicializar Firebase en este dispositivo."
+                    )
+                    return@launch
+                }
                 if (!isNetworkAvailable()) {
                     _avatarGenState.value = AvatarGenState.Error(
                         "Se necesita conexión a internet para generar los fotogramas con Gemini IA."
@@ -597,9 +753,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadScaledBitmap(uriStr: String, maxDim: Float): Bitmap? {
         return try {
-            val uri = Uri.parse(uriStr)
-            appContext.contentResolver.openInputStream(uri)?.use { stream ->
-                val original = BitmapFactory.decodeStream(stream) ?: return null
+            val stream = if (uriStr.startsWith("/")) {
+                File(uriStr).takeIf { it.exists() }?.inputStream()
+            } else {
+                appContext.contentResolver.openInputStream(Uri.parse(uriStr))
+            }
+            stream?.use { input ->
+                val original = BitmapFactory.decodeStream(input) ?: return null
                 val ratio = minOf(maxDim / original.width, maxDim / original.height, 1f)
                 if (ratio < 1f) {
                     Bitmap.createScaledBitmap(
@@ -719,6 +879,11 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 repository.addConversation("model", offlineMsg, isOffline = true, intentType = "OFFLINE_NO_NET")
                 _uiState.value = UiState.Success(offlineMsg)
                 speechSynthesizer.speak(offlineMsg)
+                return@launch
+            }
+
+            if (!FirebaseBootstrap.ensureInitialized(appContext)) {
+                _uiState.value = UiState.Error("Firebase no inicializado en el proceso actual.")
                 return@launch
             }
 

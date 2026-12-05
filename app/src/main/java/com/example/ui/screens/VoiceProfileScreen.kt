@@ -139,8 +139,21 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            selectedPhotoUris = uris.map { it.toString() }
-            viewModel.generateFreeAiAvatarFromPhotos(selectedPhotoUris, voiceDesc, chromaColor)
+            val refDir = File(context.filesDir, "ref_photos").apply { mkdirs() }
+            val ts = System.currentTimeMillis()
+            val localPaths = uris.take(5).mapIndexedNotNull { idx, uri ->
+                try {
+                    val dest = File(refDir, "ref_${ts}_$idx.jpg")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (dest.exists() && dest.length() > 0L) dest.absolutePath else uri.toString()
+                } catch (_: Exception) {
+                    uri.toString()
+                }
+            }
+            selectedPhotoUris = localPaths
+            viewModel.generateFreeAiAvatarFromPhotos(localPaths, voiceDesc, chromaColor)
         }
     }
 
@@ -303,8 +316,9 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                     Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(selectedPhotoUris) { uri ->
+                            val imgModel: Any = if (uri.startsWith("/")) File(uri) else uri
                             AsyncImage(
-                                model = uri,
+                                model = imgModel,
                                 contentDescription = "Foto referencia",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -637,6 +651,7 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                         profileName = ""
                         selectedPhotoUris = emptyList()
                     },
+                    enabled = !isAnalyzingPhotos,
                     colors = ButtonDefaults.buttonColors(containerColor = CockpitCyan, contentColor = CockpitObsidian),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -644,7 +659,11 @@ fun VoiceProfileScreen(viewModel: AiViewModel) {
                         .height(52.dp)
                         .testTag("save_activate_profile_button")
                 ) {
-                    Text("Guardar y Activar Perfil al Instante", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        text = if (isAnalyzingPhotos) "Generando Avatar IA..." else "Guardar y Activar Perfil al Instante",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
                 }
             }
         }

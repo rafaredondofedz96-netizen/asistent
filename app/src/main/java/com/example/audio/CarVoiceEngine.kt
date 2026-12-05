@@ -1,8 +1,10 @@
 package com.example.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -13,6 +15,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,8 +25,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -62,9 +67,14 @@ class CarVoiceEngine(private val context: Context) {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var recordingJob: Job? = null
+    private var directCaptureJob: Job? = null
+    private val directCaptureStopRequested = AtomicBoolean(false)
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _isDirectAudioMode = MutableStateFlow(false)
+    val isDirectAudioMode: StateFlow<Boolean> = _isDirectAudioMode.asStateFlow()
 
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
@@ -80,7 +90,6 @@ class CarVoiceEngine(private val context: Context) {
     fun processOfflineCommand(query: String): OfflineCommandResult {
         val lower = query.lowercase().trim()
         return when {
-            // Instant profile switching by voice
             lower.startsWith("cambia al perfil ") || lower.startsWith("carga el perfil ") ||
                 lower.startsWith("carga perfil ") || lower.startsWith("activar perfil ") -> {
                 val target = lower
@@ -92,14 +101,12 @@ class CarVoiceEngine(private val context: Context) {
                 OfflineCommandResult(CarCommandAction.SWITCH_PROFILE, "", true, target)
             }
 
-            // Explicit long-term memory learning by voice
             lower.startsWith("recuerda que ") || lower.startsWith("apunta que ") ||
                 lower.startsWith("guarda que ") -> {
                 val fact = query.substringAfter("que ", "").trim()
                 OfflineCommandResult(CarCommandAction.REMEMBER_FACT, "", true, fact)
             }
 
-            // Voice adjustments for Avatar HUD in real time
             lower.contains("más expresiv") || lower.contains("mas expresiv") ->
                 OfflineCommandResult(CarCommandAction.ADJUST_AVATAR, "Aumentando expresividad del avatar.", true, "MORE_EXPRESSIVE")
             lower.contains("menos expresiv") || lower.contains("menos movimiento") ->
@@ -121,13 +128,11 @@ class CarVoiceEngine(private val context: Context) {
             lower.contains("color magenta") || lower.contains("color rosa") || lower.contains("color rojo") ->
                 OfflineCommandResult(CarCommandAction.ADJUST_AVATAR, "Color croma cambiado a magenta.", true, "COLOR_#FF4D6D")
 
-            // ANC toggle by voice
             lower.contains("activa cancelación") || lower.contains("activa cancelacion") || lower.contains("activa el filtro") ->
                 OfflineCommandResult(CarCommandAction.TOGGLE_ANC, "Cancelación de ruido de cabina activada.", true, "ON")
             lower.contains("desactiva cancelación") || lower.contains("desactiva cancelacion") || lower.contains("quita el filtro") ->
                 OfflineCommandResult(CarCommandAction.TOGGLE_ANC, "Cancelación de ruido desactivada.", true, "OFF")
 
-            // Media & Radio controls
             lower.contains("siguiente canción") || lower.contains("siguiente cancion") || lower.contains("pasa canción") || lower == "siguiente" ->
                 OfflineCommandResult(CarCommandAction.MEDIA_NEXT, "Saltando a la siguiente pista.", true)
             lower.contains("anterior canción") || lower.contains("anterior cancion") || lower.contains("canción anterior") ->
@@ -136,7 +141,6 @@ class CarVoiceEngine(private val context: Context) {
                 lower.contains("pon musica") || lower.contains("pausa la música") || lower.contains("pausa") ->
                 OfflineCommandResult(CarCommandAction.RADIO_PLAY, "Alternando reproducción de audio en la radio TS10.", true)
 
-            // Volume & Mute
             lower.contains("sube el volumen") || lower.contains("subir volumen") || lower.contains("más volumen") || lower.contains("mas volumen") ->
                 OfflineCommandResult(CarCommandAction.VOLUME_UP, "", true)
             lower.contains("baja el volumen") || lower.contains("bajar volumen") || lower.contains("menos volumen") ->
@@ -146,7 +150,6 @@ class CarVoiceEngine(private val context: Context) {
             lower.contains("silencia") || lower.contains("silencio") || lower.contains("mute") ->
                 OfflineCommandResult(CarCommandAction.MUTE_AUDIO, "", true)
 
-            // Navigation
             lower.contains("navega a casa") || lower.contains("llévame a casa") || lower.contains("llevame a casa") || lower.contains("ir a casa") ->
                 OfflineCommandResult(CarCommandAction.NAVIGATE_HOME, "", true, "Casa")
             lower.startsWith("navega a ") || lower.startsWith("llévame a ") || lower.startsWith("llevame a ") || lower.startsWith("como llegar a ") -> {
@@ -159,7 +162,6 @@ class CarVoiceEngine(private val context: Context) {
                 OfflineCommandResult(CarCommandAction.NAVIGATE_TO, "", true, dest)
             }
 
-            // Open any TS10 installed app by voice
             lower.startsWith("abre ") || lower.startsWith("abrir ") || lower.startsWith("inicia ") -> {
                 val appName = lower
                     .removePrefix("abre ")
@@ -169,11 +171,9 @@ class CarVoiceEngine(private val context: Context) {
                 OfflineCommandResult(CarCommandAction.OPEN_APP, "", true, appName)
             }
 
-            // Phone / Bluetooth call
             lower.contains("llama") || lower.contains("teléfono") || lower.contains("telefono") || lower.contains("emergencia") ->
                 OfflineCommandResult(CarCommandAction.CALL_EMERGENCY, "", true, lower)
 
-            // Climate / Car diagnostics
             lower.contains("clima") || lower.contains("aire acondicionado") ->
                 OfflineCommandResult(CarCommandAction.CLIMATE_TOGGLE, "Climatizador ajustado a modo automático confortable.", true)
             lower.contains("estado del coche") || lower.contains("diagnóstico") || lower.contains("diagnostico") ->
@@ -183,31 +183,86 @@ class CarVoiceEngine(private val context: Context) {
         }
     }
 
-    fun startSpeechRecognition(
+    private fun hasRecordPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    fun startVoiceCapture(
         preferOffline: Boolean,
+        preferDirectMic: Boolean,
         noiseGateEnabled: Boolean,
-        onResult: (String) -> Unit,
+        onStatusUpdate: (String) -> Unit,
+        onTextResult: (String) -> Unit,
+        onAudioCaptured: (ByteArray) -> Unit,
         onError: (String) -> Unit
     ) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onError("Reconocimiento de voz no disponible en este dispositivo.")
+        if (!hasRecordPermission()) {
+            onError("Falta permiso de micrófono para capturar voz.")
             return
         }
 
-        stopSpeechRecognition()
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        stopVoiceCapture(cancelDirectCapture = true)
+
+        val systemSttAvailable = SpeechRecognizer.isRecognitionAvailable(context)
+        if (preferDirectMic || !systemSttAvailable) {
+            val reason = if (preferDirectMic) {
+                "Micrófono directo TS10 activo (habla y pulsa para enviar)..."
+            } else {
+                "Sin servicio Google STT: usando micrófono directo de cabina..."
+            }
+            onStatusUpdate(reason)
+            startDirectCabinCapture(
+                noiseGateEnabled = noiseGateEnabled,
+                onAudioCaptured = onAudioCaptured,
+                onError = onError
+            )
+            return
+        }
+
+        startSystemSpeechRecognizer(
+            preferOffline = preferOffline,
+            noiseGateEnabled = noiseGateEnabled,
+            onStatusUpdate = onStatusUpdate,
+            onTextResult = onTextResult,
+            onFallbackToDirectMic = {
+                onStatusUpdate("Cambiando a captura directa de micrófono TS10...")
+                startDirectCabinCapture(
+                    noiseGateEnabled = noiseGateEnabled,
+                    onAudioCaptured = onAudioCaptured,
+                    onError = onError
+                )
+            },
+            onError = onError
+        )
+    }
+
+    private fun startSystemSpeechRecognizer(
+        preferOffline: Boolean,
+        noiseGateEnabled: Boolean,
+        onStatusUpdate: (String) -> Unit,
+        onTextResult: (String) -> Unit,
+        onFallbackToDirectMic: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        _isDirectAudioMode.value = false
+        val recognizer = try {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        } catch (e: Exception) {
+            Log.w(TAG, "createSpeechRecognizer failed; falling back to direct mic", e)
+            onFallbackToDirectMic()
+            return
+        }
         speechRecognizer = recognizer
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 _isListening.value = true
+                onStatusUpdate("Escuchando tu voz...")
             }
 
             override fun onBeginningOfSpeech() {}
 
             override fun onRmsChanged(rmsdB: Float) {
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                // Apply digital noise gate visualization when ANC is active
                 _micLevel.value = if (noiseGateEnabled && normalized < 0.14f) 0f else normalized
             }
 
@@ -221,12 +276,29 @@ class CarVoiceEngine(private val context: Context) {
             override fun onError(error: Int) {
                 _isListening.value = false
                 _micLevel.value = 0f
+                destroySpeechRecognizerOnly()
+
+                // On TS10 head units & custom Android ROMs, client/service/language/network errors
+                // often mean Google's speech service isn't active—switch transparently to AudioRecord.
+                val shouldFallbackToAudioRecord = error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == SpeechRecognizer.ERROR_AUDIO ||
+                    error == SpeechRecognizer.ERROR_SERVER ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                    error == SpeechRecognizer.ERROR_NETWORK ||
+                    error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                    (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && hasRecordPermission())
+
+                if (shouldFallbackToAudioRecord) {
+                    Log.w(TAG, "SpeechRecognizer error=$error; engaging AudioRecord WAV fallback")
+                    onFallbackToDirectMic()
+                    return
+                }
+
                 val msg = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH -> "No te escuché bien por el ruido. Inténtalo de nuevo."
+                    SpeechRecognizer.ERROR_NO_MATCH -> "No te escuché claro. Habla un poco más cerca del micrófono."
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Sin voz detectada."
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "Sin red: usa comandos offline como 'sube el volumen' o 'abre maps'."
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Falta permiso de micrófono."
                     else -> "Error de micrófono ($error)."
                 }
                 onError(msg)
@@ -237,34 +309,209 @@ class CarVoiceEngine(private val context: Context) {
                 _micLevel.value = 0f
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!spoken.isNullOrBlank()) {
-                    onResult(spoken)
+                    onTextResult(spoken)
                 } else {
                     onError("No se captó texto.")
                 }
             }
 
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!partial.isNullOrBlank()) {
+                    onStatusUpdate("Oyendo: \"$partial\"")
+                }
+            }
+
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-ES")
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            if (preferOffline) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
         }
         try {
             recognizer.startListening(intent)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start SpeechRecognizer", e)
-            _isListening.value = false
-            onError("No se pudo iniciar el micrófono.")
+            Log.e(TAG, "Failed to start SpeechRecognizer; falling back to direct mic", e)
+            destroySpeechRecognizerOnly()
+            onFallbackToDirectMic()
         }
     }
 
-    fun stopSpeechRecognition() {
+    @SuppressLint("MissingPermission")
+    private fun startDirectCabinCapture(
+        noiseGateEnabled: Boolean,
+        onAudioCaptured: (ByteArray) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        directCaptureJob?.cancel()
+        directCaptureStopRequested.set(false)
+        _isDirectAudioMode.value = true
+        _isListening.value = true
+
+        directCaptureJob = scope.launch(Dispatchers.IO) {
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200)
+
+            val audioRecord = createInitializedAudioRecord(sampleRate, minBuf)
+            if (audioRecord == null) {
+                scope.launch(Dispatchers.Main) {
+                    _isListening.value = false
+                    _isDirectAudioMode.value = false
+                    _micLevel.value = 0f
+                    onError("No se pudo abrir ningún micrófono en este dispositivo.")
+                }
+                return@launch
+            }
+
+            var suppressor: NoiseSuppressor? = null
+            var echoCanceler: AcousticEchoCanceler? = null
+            val pcmOut = ByteArrayOutputStream()
+
+            try {
+                val sessionId = audioRecord.audioSessionId
+                if (noiseGateEnabled && NoiseSuppressor.isAvailable()) {
+                    suppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                }
+                if (noiseGateEnabled && AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                }
+
+                audioRecord.startRecording()
+                val shortBuf = ShortArray(minBuf / 2)
+                val startMs = System.currentTimeMillis()
+                var lastVoiceMs = startMs
+                var detectedSpeech = false
+                var peakObserved = 0f
+                val maxDurationMs = 10_000L
+                val postSpeechSilenceMs = 1_350L
+                val initialTimeoutMs = 5_500L
+
+                while (isActive && !directCaptureStopRequested.get()) {
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - startMs
+                    if (elapsed >= maxDurationMs) break
+                    if (detectedSpeech && (now - lastVoiceMs) >= postSpeechSilenceMs) break
+                    if (!detectedSpeech && elapsed >= initialTimeoutMs) break
+
+                    val read = audioRecord.read(shortBuf, 0, shortBuf.size)
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        val chunkBytes = ByteArray(read * 2)
+                        for (i in 0 until read) {
+                            var s = shortBuf[i].toInt()
+                            if (noiseGateEnabled && abs(s) < 280) {
+                                s = 0
+                            }
+                            sumSq += (s * s).toDouble()
+                            chunkBytes[i * 2] = (s and 0xff).toByte()
+                            chunkBytes[i * 2 + 1] = ((s shr 8) and 0xff).toByte()
+                        }
+                        pcmOut.write(chunkBytes)
+
+                        val rmsNorm = (sqrt(sumSq / read).toFloat() / 12000f).coerceIn(0f, 1f)
+                        _micLevel.value = rmsNorm
+                        if (rmsNorm > peakObserved) peakObserved = rmsNorm
+                        if (rmsNorm > 0.045f) {
+                            detectedSpeech = true
+                            lastVoiceMs = now
+                        }
+                    }
+                }
+
+                val pcmBytes = pcmOut.toByteArray()
+                val manualStop = directCaptureStopRequested.get()
+                scope.launch(Dispatchers.Main) {
+                    _isListening.value = false
+                    _isDirectAudioMode.value = false
+                    _micLevel.value = 0f
+                    if (pcmBytes.size < 3200 || (!detectedSpeech && !manualStop && peakObserved < 0.015f)) {
+                        onError("No se detectó voz en el micrófono de cabina.")
+                    } else {
+                        val wavBytes = encodePcm16ToWav(pcmBytes, sampleRate = sampleRate, channels = 1)
+                        onAudioCaptured(wavBytes)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Direct cabin AudioRecord capture failed", e)
+                scope.launch(Dispatchers.Main) {
+                    _isListening.value = false
+                    _isDirectAudioMode.value = false
+                    _micLevel.value = 0f
+                    onError("Error capturando micrófono (${e.localizedMessage ?: "desconocido"}). ")
+                }
+            } finally {
+                try {
+                    suppressor?.release()
+                    echoCanceler?.release()
+                    audioRecord.stop()
+                    audioRecord.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createInitializedAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        )
+        for (src in sources) {
+            try {
+                val rec = AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+                if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                    return rec
+                }
+                rec.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioRecord source=$src failed to initialize", e)
+            }
+        }
+        return null
+    }
+
+    fun submitOrStopVoiceCapture() {
+        if (_isDirectAudioMode.value && directCaptureJob?.isActive == true) {
+            // Stops recording cleanly and delivers captured WAV audio to Gemini
+            directCaptureStopRequested.set(true)
+        } else {
+            stopVoiceCapture(cancelDirectCapture = true)
+        }
+    }
+
+    fun stopVoiceCapture(cancelDirectCapture: Boolean = true) {
         _isListening.value = false
         _micLevel.value = 0f
+        destroySpeechRecognizerOnly()
+        if (cancelDirectCapture) {
+            _isDirectAudioMode.value = false
+            directCaptureStopRequested.set(true)
+            directCaptureJob?.cancel()
+            directCaptureJob = null
+        }
+    }
+
+    private fun destroySpeechRecognizerOnly() {
         try {
             speechRecognizer?.stopListening()
             speechRecognizer?.destroy()
@@ -288,23 +535,23 @@ class CarVoiceEngine(private val context: Context) {
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(2048)
+            ).coerceAtLeast(3200)
 
-            var audioRecord: AudioRecord? = null
+            val audioRecord = createInitializedAudioRecord(sampleRate, bufferSize)
+            if (audioRecord == null) {
+                scope.launch(Dispatchers.Main) {
+                    _micLevel.value = 0f
+                    _isRecordingSample.value = false
+                    onComplete("", "No se pudo inicializar ningún micrófono (revisa permisos).")
+                }
+                return@launch
+            }
+
             var suppressor: NoiseSuppressor? = null
             var echoCanceler: AcousticEchoCanceler? = null
-
             val outFile = File(context.filesDir, "voice_sample_${System.currentTimeMillis()}.pcm")
 
             try {
-                audioRecord = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferSize
-                )
-
                 val sessionId = audioRecord.audioSessionId
                 if (enableAnc && NoiseSuppressor.isAvailable()) {
                     suppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
@@ -323,12 +570,11 @@ class CarVoiceEngine(private val context: Context) {
                     while (isActive && (System.currentTimeMillis() - startTime) < durationMs) {
                         val read = audioRecord.read(buffer, 0, buffer.size)
                         if (read > 0) {
-                            // Spectral / Noise gate pass for cabin noise reduction
                             var sumSq = 0.0
                             val bytes = ByteArray(read * 2)
                             for (i in 0 until read) {
                                 var sample = buffer[i].toInt()
-                                if (enableAnc && abs(sample) < 420) {
+                                if (enableAnc && abs(sample) < 380) {
                                     sample = 0
                                 }
                                 sumSq += (sample * sample).toDouble()
@@ -336,7 +582,7 @@ class CarVoiceEngine(private val context: Context) {
                                 bytes[i * 2 + 1] = ((sample shr 8) and 0xff).toByte()
                             }
                             fos.write(bytes)
-                            val rms = sqrt(sumSq / read).toFloat() / 18000f
+                            val rms = sqrt(sumSq / read).toFloat() / 16000f
                             totalPeak += rms
                             chunks++
                             _micLevel.value = rms.coerceIn(0f, 1f)
@@ -363,8 +609,8 @@ class CarVoiceEngine(private val context: Context) {
                 try {
                     suppressor?.release()
                     echoCanceler?.release()
-                    audioRecord?.stop()
-                    audioRecord?.release()
+                    audioRecord.stop()
+                    audioRecord.release()
                 } catch (_: Exception) {
                 }
             }
@@ -372,7 +618,68 @@ class CarVoiceEngine(private val context: Context) {
     }
 
     fun release() {
-        stopSpeechRecognition()
+        stopVoiceCapture(cancelDirectCapture = true)
         recordingJob?.cancel()
+    }
+
+    companion object {
+        fun encodePcm16ToWav(pcmData: ByteArray, sampleRate: Int = 16000, channels: Int = 1): ByteArray {
+            val bitsPerSample = 16
+            val byteRate = sampleRate * channels * bitsPerSample / 8
+            val blockAlign = channels * bitsPerSample / 8
+            val totalAudioLen = pcmData.size
+            val totalDataLen = totalAudioLen + 36
+            val header = ByteArray(44)
+
+            header[0] = 'R'.code.toByte()
+            header[1] = 'I'.code.toByte()
+            header[2] = 'F'.code.toByte()
+            header[3] = 'F'.code.toByte()
+            header[4] = (totalDataLen and 0xff).toByte()
+            header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+            header[6] = ((totalDataLen shr 16) and 0xff).toByte()
+            header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+            header[8] = 'W'.code.toByte()
+            header[9] = 'A'.code.toByte()
+            header[10] = 'V'.code.toByte()
+            header[11] = 'E'.code.toByte()
+            header[12] = 'f'.code.toByte()
+            header[13] = 'm'.code.toByte()
+            header[14] = 't'.code.toByte()
+            header[15] = ' '.code.toByte()
+            header[16] = 16
+            header[17] = 0
+            header[18] = 0
+            header[19] = 0
+            header[20] = 1
+            header[21] = 0
+            header[22] = channels.toByte()
+            header[23] = 0
+            header[24] = (sampleRate and 0xff).toByte()
+            header[25] = ((sampleRate shr 8) and 0xff).toByte()
+            header[26] = ((sampleRate shr 16) and 0xff).toByte()
+            header[27] = ((sampleRate shr 24) and 0xff).toByte()
+            header[28] = (byteRate and 0xff).toByte()
+            header[29] = ((byteRate shr 8) and 0xff).toByte()
+            header[30] = ((byteRate shr 16) and 0xff).toByte()
+            header[31] = ((byteRate shr 24) and 0xff).toByte()
+            header[32] = blockAlign.toByte()
+            header[33] = 0
+            header[34] = bitsPerSample.toByte()
+            header[35] = 0
+            header[36] = 'd'.code.toByte()
+            header[37] = 'a'.code.toByte()
+            header[38] = 't'.code.toByte()
+            header[39] = 'a'.code.toByte()
+            header[40] = (totalAudioLen and 0xff).toByte()
+            header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
+            header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
+            header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
+
+            return ByteArray(44 + totalAudioLen).also { out ->
+                System.arraycopy(header, 0, out, 0, 44)
+                System.arraycopy(pcmData, 0, out, 44, totalAudioLen)
+            }
+        }
     }
 }

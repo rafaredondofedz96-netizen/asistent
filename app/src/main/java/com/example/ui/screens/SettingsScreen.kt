@@ -49,6 +49,7 @@ import com.example.ui.theme.TextSecondary
 fun SettingsScreen(viewModel: AiViewModel) {
     val noiseCancellation by viewModel.noiseCancellationEnabled.collectAsState()
     val preferOfflineVoice by viewModel.preferOfflineVoice.collectAsState()
+    val preferDirectMic by viewModel.preferDirectMic.collectAsState()
     val keepScreenOn by viewModel.keepScreenOn.collectAsState()
     val hardwareAncAvailable by viewModel.hardwareAncAvailable.collectAsState()
 
@@ -125,6 +126,16 @@ fun SettingsScreen(viewModel: AiViewModel) {
             checked = noiseCancellation,
             tag = "switch_anc",
             onCheckedChange = { viewModel.toggleNoiseCancellation() }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SettingToggleCard(
+            title = "Micrófono Directo TS10 (Audio IA)",
+            subtitle = "Graba la cabina directamente sin depender de Google Voice y envía el audio a Gemini (se activa solo si el reconocimiento del sistema falla).",
+            checked = preferDirectMic,
+            tag = "switch_direct_mic",
+            onCheckedChange = { viewModel.togglePreferDirectMic() }
         )
 
         Spacer(modifier = Modifier.height(10.dp))

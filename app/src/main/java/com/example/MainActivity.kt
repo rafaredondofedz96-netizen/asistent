@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.example.ai.AiViewModel
+import com.example.ai.FirebaseBootstrap
 import com.example.ui.screens.MainScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.google.firebase.FirebaseApp
@@ -29,8 +30,9 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!FirebaseBootstrap.ensureInitialized(context)) {
+            Log.e(TAG, "FirebaseApp could not be initialized before App Check.")
+            return
         }
 
         if (BuildConfig.DEBUG) {
@@ -102,6 +104,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        configureAppCheck(this, intent)
         handleAssistantLaunchIntent(intent)
     }
 

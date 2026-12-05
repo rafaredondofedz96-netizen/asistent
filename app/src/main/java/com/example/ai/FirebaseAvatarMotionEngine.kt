@@ -59,7 +59,16 @@ object FirebaseAvatarMotionEngine {
         )
     }
 
-    private val fallbackImageModel: GenerativeModel by lazy {
+    private val liteImageModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.1-flash-lite-image",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+            }
+        )
+    }
+
+    private val fallbackProImageModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3-pro-image",
             generationConfig = generationConfig {
@@ -76,13 +85,19 @@ object FirebaseAvatarMotionEngine {
         chromaAccentHex: String,
         onProgress: (status: String, fraction: Float) -> Unit
     ): AvatarMotionResult = withContext(Dispatchers.IO) {
+        if (!FirebaseBootstrap.ensureInitialized(context)) {
+            return@withContext AvatarMotionResult.Error(
+                "No se pudo inicializar Firebase en este dispositivo. Comprueba tu conexión e inténtalo de nuevo."
+            )
+        }
+
         val cappedUris = photoUris.take(5)
         if (cappedUris.isEmpty()) {
             return@withContext AvatarMotionResult.Error("Selecciona al menos una foto para generar el avatar.")
         }
 
         onProgress("Cargando y corrigiendo orientación de ${cappedUris.size} foto(s)...", 0.12f)
-        val inputBitmaps = cappedUris.mapNotNull { loadOrientedBitmap(context, it, maxDim = 960) }
+        val inputBitmaps = cappedUris.mapNotNull { loadOrientedBitmap(context, it, maxDim = 640) }
         if (inputBitmaps.isEmpty()) {
             return@withContext AvatarMotionResult.Error("No se pudieron leer las fotos seleccionadas.")
         }
@@ -93,7 +108,7 @@ object FirebaseAvatarMotionEngine {
 
         return@withContext try {
             // Step 1: Generate master studio base frame using ALL uploaded photos (up to 5)
-            onProgress("Sintetizando cuerpo entero y rostro fiel desde tus ${inputBitmaps.size} foto(s)...", 0.28f)
+            onProgress("Sintetizando cuerpo y rostro fiel desde tus ${inputBitmaps.size} foto(s)...", 0.28f)
             val basePrompt = buildString {
                 append("Create a photorealistic medium-full studio portrait from head to thighs of the EXACT same person shown in these ${inputBitmaps.size} reference photo(s). ")
                 append("$identityDetails. ")
@@ -102,7 +117,7 @@ object FirebaseAvatarMotionEngine {
                 append("No text, no borders, no split panels, single person only.")
             }
 
-            val idleBitmap = withTimeout(60_000L) {
+            val idleBitmap = withTimeout(75_000L) {
                 runImageModelWithFallback { model ->
                     val resp = model.generateContent(
                         content {
@@ -113,10 +128,9 @@ object FirebaseAvatarMotionEngine {
                     resp.candidates.firstOrNull()
                         ?.content?.parts?.filterIsInstance<ImagePart>()
                         ?.firstOrNull()?.image
+                        ?: throw IllegalStateException("El modelo no incluyó imagen en la respuesta.")
                 }
-            } ?: return@withContext AvatarMotionResult.Error(
-                "El modelo de imagen IA no devolvió el fotograma base."
-            )
+            }
 
             // Recycle input source bitmaps once base master frame is synthesized
             inputBitmaps.forEach { it.recycle() }
@@ -128,7 +142,7 @@ object FirebaseAvatarMotionEngine {
             // Step 2: Generate synchronized speaking, gesturing & blinking keyframes locked to idleBitmap
             onProgress("Generando fotogramas de habla, gestos de manos y parpadeo...", 0.58f)
 
-            val (talkMidBmp, talkHighBmp, blinkBmp) = withTimeout(75_000L) {
+            val (talkMidBmp, talkHighBmp, blinkBmp) = withTimeout(80_000L) {
                 coroutineScope {
                     val midJob = async {
                         editAnchorFrame(
@@ -189,14 +203,26 @@ object FirebaseAvatarMotionEngine {
                 photosUsedCount = cappedUris.size
             )
         } catch (e: TimeoutCancellationException) {
-            AvatarMotionResult.Error("La generación IA tardó demasiado (>60s). Inténtalo de nuevo.")
+            inputBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+            AvatarMotionResult.Error("La generación IA tardó demasiado. Comprueba tu conexión e inténtalo de nuevo.")
         } catch (e: QuotaExceededException) {
-            AvatarMotionResult.Error("Límite temporal de generación alcanzado. Espera unos segundos y reintenta.")
+            inputBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+            AvatarMotionResult.Error("Cuota temporal de generación de imágenes alcanzada. Espera unos segundos y reintenta.")
         } catch (e: CancellationException) {
+            inputBitmaps.forEach { if (!it.isRecycled) it.recycle() }
             throw e
         } catch (e: Exception) {
+            inputBitmaps.forEach { if (!it.isRecycled) it.recycle() }
             Log.e(TAG, "Firebase AI image motion synthesis failed", e)
-            AvatarMotionResult.Error(e.localizedMessage ?: "No se pudo generar el avatar con IA.")
+            val raw = e.localizedMessage.orEmpty()
+            val friendly = when {
+                "billing" in raw.lowercase() || "blaze" in raw.lowercase() ->
+                    "La generación de imágenes en Firebase AI Logic requiere tener activo el plan Blaze en tu proyecto Firebase ($raw)."
+                "app check" in raw.lowercase() || "403" in raw ->
+                    "Error de verificación App Check / permisos (403): $raw"
+                else -> raw.ifBlank { "No se pudo generar el avatar con IA." }
+            }
+            AvatarMotionResult.Error(friendly)
         }
     }
 
@@ -222,18 +248,30 @@ object FirebaseAvatarMotionEngine {
     }
 
     private suspend fun <T> runImageModelWithFallback(block: suspend (GenerativeModel) -> T): T {
-        try {
-            return block(primaryImageModel)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val isTransient = e is RequestTimeoutException ||
-                e is QuotaExceededException ||
-                (e is ServerException && "app check" !in e.message.orEmpty().lowercase())
-            if (!isTransient) throw e
-            Log.w(TAG, "Primary image model failed transiently; trying fallback", e)
-            return block(fallbackImageModel)
+        val candidates = listOf(primaryImageModel, liteImageModel, fallbackProImageModel)
+        var lastError: Exception? = null
+        for ((idx, model) in candidates.withIndex()) {
+            try {
+                return block(model)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val msgLower = e.message.orEmpty().lowercase()
+                if ("app check" in msgLower || "403" in msgLower || "billing" in msgLower) {
+                    throw e
+                }
+                val canFallback = idx < candidates.lastIndex && (
+                    e is RequestTimeoutException ||
+                        e is QuotaExceededException ||
+                        e is ServerException ||
+                        e is IllegalStateException
+                    )
+                if (!canFallback) throw e
+                Log.w(TAG, "Image model attempt #$idx failed transiently (${e.message}); trying fallback model", e)
+            }
         }
+        throw lastError ?: IllegalStateException("No se pudo generar imagen con ningún modelo.")
     }
 
     private fun saveBitmapJpeg(bitmap: Bitmap, dest: File) {
@@ -242,11 +280,17 @@ object FirebaseAvatarMotionEngine {
         }
     }
 
-    private fun loadOrientedBitmap(context: Context, uriStr: String, maxDim: Int): Bitmap? {
+    private fun openStreamForSource(context: Context, source: String) =
+        if (source.startsWith("/")) {
+            File(source).takeIf { it.exists() }?.inputStream()
+        } else {
+            context.contentResolver.openInputStream(Uri.parse(source))
+        }
+
+    private fun loadOrientedBitmap(context: Context, source: String, maxDim: Int): Bitmap? {
         return try {
-            val uri = Uri.parse(uriStr)
             var rotationDeg = 0f
-            context.contentResolver.openInputStream(uri)?.use { exifStream ->
+            openStreamForSource(context, source)?.use { exifStream ->
                 val exif = ExifInterface(exifStream)
                 rotationDeg = when (
                     exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -257,8 +301,19 @@ object FirebaseAvatarMotionEngine {
                     else -> 0f
                 }
             }
-            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openStreamForSource(context, source)?.use { s ->
+                BitmapFactory.decodeStream(s, null, bounds)
+            }
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > maxDim * 2 || bounds.outHeight / sampleSize > maxDim * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val raw = openStreamForSource(context, source)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return null
 
             val oriented = if (rotationDeg != 0f) {
@@ -284,7 +339,7 @@ object FirebaseAvatarMotionEngine {
                 oriented
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to decode photo $uriStr", e)
+            Log.w(TAG, "Unable to decode photo $source", e)
             null
         }
     }
